@@ -1164,11 +1164,10 @@ bool Available(Id id)
         case kHudScale:
             return P::Has(P::kHudScale);
 #if defined(__3DS__)
-        // The bottom screen's minimap (port/3ds/minimap.hpp) in place of the HUD's; no rumble, update check or touch
-        // controls there.
+        // The minimap on the bottom screen, shown or not by its layout (GTA2_3DS_MINIMAP), beside the arrows; no rumble,
+        // update check or touch controls there.
         case kMinimap:
         case kMinimapOnly:
-        case kMinimapSkin:
         case kVibration:
         case kUpdateCheck:
         case kTouchControls:

@@ -56,9 +56,14 @@ extern Picture sPictures[kNumSlots][2];
 // The pictures from their PNGs (once): false if one does not decode.
 bool Load();
 
-// The map: 256x256 blocks at 4 texels each, a texel the average colour of 16x16 texels of the block's lid.
+// The map: 256x256 blocks at kTexelsPerBlock texels across each, a texel the average colour of its part of the block's
+// lid. The 3DS holds a quarter of the texels, for its memory.
 const s32 kMapBlocks = 256;
+#if defined(__3DS__)
+const s32 kTexelsPerBlock = 2;
+#else
 const s32 kTexelsPerBlock = 4;
+#endif
 const s32 kMapTexels = kMapBlocks * kTexelsPerBlock;
 // Water, or no lid at all (the sea round the city), per block.
 extern bool sWater[kMapBlocks][kMapBlocks];

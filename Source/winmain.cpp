@@ -72,10 +72,7 @@
 #include "../port/src/frame_loop.hpp"
 #include "../port/src/sound_job.hpp"
 #include "../port/src/prof.hpp"
-#if !defined(__3DS__)
-// The 3DS draws its minimap on the bottom screen (port/3ds/minimap*).
 #include "../port/src/minimap.hpp"
-#endif
 #include "../port/src/net_hooks.hpp" // the network game's hooks (port/docs/netcode.md)
 #include "../port/src/options_menu.hpp"
 #include "../port/src/retry.hpp"
@@ -1023,10 +1020,7 @@ EXPORT void __stdcall InitializeGame()
 #if defined(GTA2_PORT)
     // Port: the frame loop's backlog and interpolation start over with the game; the MINIMAP's map is built for the level.
     PortFrameLoop::Reset();
-#if !defined(__3DS__)
-    // The 3DS's bottom-screen minimap builds its own.
     PortMinimap::Reset();
-#endif
 #endif
 }
 
