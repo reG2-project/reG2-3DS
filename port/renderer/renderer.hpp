@@ -155,6 +155,10 @@ class IRenderer
     virtual bool KeepHudGroup(u32) { return false; }
     // How much of that screen's width the brief may take, in layout pixels; 0 without one.
     virtual s32 HudScreenWidth() const { return 0; }
+    // Where that screen shows a group of the port's own (kMinimap, kMap), in its pixels; false for none.
+    virtual bool HudScreenPlace(s32, f32*) { return false; }
+    // That screen's pointer in its pixels while it is down.
+    virtual bool HudScreenPointer(f32*, f32*) { return false; }
 
     // Heat haze over what is drawn so far (RHazeParams); a backend without it draws nothing.
     virtual void DrawHaze(const RHazeParams&) {}

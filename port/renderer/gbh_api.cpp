@@ -1554,6 +1554,16 @@ s32 port_HudScreenWidth()
     return gRenderer ? gRenderer->HudScreenWidth() : 0;
 }
 
+bool port_HudScreenPlace(s32 group, f32* pRect)
+{
+    return gRenderer && gRenderer->HudScreenPlace(group, pRect);
+}
+
+bool port_HudScreenPointer(f32* pX, f32* pY)
+{
+    return gRenderer && gRenderer->HudScreenPointer(pX, pY);
+}
+
 // TWIN STICK's reticle (port/src/twin_stick.cpp): an aged bronze ring round a red lamp, shaded as the HUD's sprites
 // (lit from the top left), size pixels wide at (x, y).
 void port_DrawReticle(f32 x, f32 y, f32 size, f32 alpha)
