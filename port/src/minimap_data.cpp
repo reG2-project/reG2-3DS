@@ -904,3 +904,5 @@ void Reset()
 #endif
 }
 } // namespace PortMinimap
+        // Its texture uploaded while the level loads rather than on the first frame that shows it.
+        DrawPicture(kMapSlot, 0, NULL, NULL, 0);
