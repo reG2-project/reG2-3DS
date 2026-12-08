@@ -14,6 +14,7 @@
 #include "enums.hpp"
 #include "explored.hpp"
 #include "gtx_0x106C.hpp"
+#include "hud_screen.hpp"
 #include "sprite.hpp"
 #include <SDL3/SDL.h>
 #include <dinput.h>
@@ -143,27 +144,41 @@ bool HandleInput(f32 left, f32 top, f32 right, f32 bottom, f32 ui)
     const Uint64 now = SDL_GetTicks();
     const f32 dt = sCityTicks ? fminf((now - sCityTicks) / 1000.0f, 0.1f) : 0.0f;
     sCityTicks = now;
-    f32 moveX, moveY, aimX, aimY;
-    port_TwinStickInput(&moveX, &moveY, &aimX, &aimY);
-    moveX += (port_DikHeld(DIK_RIGHT) || port_DikHeld(DIK_D)) - (port_DikHeld(DIK_LEFT) || port_DikHeld(DIK_A));
-    moveY += (port_DikHeld(DIK_DOWN) || port_DikHeld(DIK_S)) - (port_DikHeld(DIK_UP) || port_DikHeld(DIK_W));
-    moveX = fminf(fmaxf(moveX, -1.0f), 1.0f);
-    moveY = fminf(fmaxf(moveY, -1.0f), 1.0f);
-    sCityX += moveX * sCityAcross * 0.75f * dt;
-    sCityY += moveY * sCityAcross * 0.75f * dt;
-    if (fabsf(aimY) > 0.2f)
+    float mouseX = 0, mouseY = 0;
+    int leftClicks = 0, rightClicks = 0, wheel = 0;
+    bool down;
+    // On a HUD screen of its own, its pointer alone: the keys, sticks and mouse are the menu's beside it.
+    if (PortHudScreen::LayoutPixels())
     {
-        ZoomCity(-aimY * 4.0f * dt);
+        // Its press counts as a click, as the mouse's button going down.
+        static bool sWasDown;
+        down = PortHudScreen::Pointer(&mouseX, &mouseY);
+        leftClicks = down && !sWasDown;
+        sWasDown = down;
     }
-    float mouseX, mouseY;
-    int leftClicks, rightClicks, wheel;
-    port_TakeMouse(&mouseX, &mouseY, &leftClicks, &rightClicks, &wheel);
+    else
+    {
+        f32 moveX, moveY, aimX, aimY;
+        port_TwinStickInput(&moveX, &moveY, &aimX, &aimY);
+        moveX += (port_DikHeld(DIK_RIGHT) || port_DikHeld(DIK_D)) - (port_DikHeld(DIK_LEFT) || port_DikHeld(DIK_A));
+        moveY += (port_DikHeld(DIK_DOWN) || port_DikHeld(DIK_S)) - (port_DikHeld(DIK_UP) || port_DikHeld(DIK_W));
+        moveX = fminf(fmaxf(moveX, -1.0f), 1.0f);
+        moveY = fminf(fmaxf(moveY, -1.0f), 1.0f);
+        sCityX += moveX * sCityAcross * 0.75f * dt;
+        sCityY += moveY * sCityAcross * 0.75f * dt;
+        if (fabsf(aimY) > 0.2f)
+        {
+            ZoomCity(-aimY * 4.0f * dt);
+        }
+        port_TakeMouse(&mouseX, &mouseY, &leftClicks, &rightClicks, &wheel);
+        down = port_MouseLeftDown();
+    }
     const bool inside = mouseX >= left && mouseX < right && mouseY >= top && mouseY < bottom;
     if (wheel && inside)
     {
         ZoomCity(static_cast<f32>(wheel), mouseX - centreX, mouseY - centreY, height);
     }
-    if (port_MouseLeftDown() && (sCityDragging || inside))
+    if (down && (sCityDragging || inside))
     {
         if (sCityDragging)
         {

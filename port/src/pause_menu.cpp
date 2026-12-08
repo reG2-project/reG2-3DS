@@ -18,6 +18,7 @@
 #include "debug.hpp"
 #include "gbh_graphics.hpp"
 #include "gtx_0x106C.hpp"
+#include "hud_screen.hpp"
 #include "menu.hpp"
 #include "options_menu.hpp"
 #include "registry.hpp"
@@ -29,9 +30,9 @@
 #include "touch_controls.hpp"
 #endif
 #include <ctype.h>
+#include <math.h>
 #include <stdio.h>
-// The 3DS shows the city's map on its bottom screen (port/3ds/minimap.hpp): no MAP page.
-#if defined(GTA2_PORT_SDL) && !defined(__3DS__)
+#if defined(GTA2_PORT_SDL)
 #define PAUSE_MAP
 #include "minimap.hpp"
 #endif
@@ -410,6 +411,12 @@ s32 WebEscape(s32 action)
 // The MAP opened with its key, M: going back from it resumes the game.
 static bool sMapDirect;
 
+// A HUD screen of its own shows the MAP all the while the menu is open, in place of a page of the menu.
+static bool MapOnHudScreen(f32* pPage)
+{
+    return PortHudScreen::Place(PortHudScreen::kMap, pPage);
+}
+
 static void LeaveMap()
 {
     if (sMapDirect)
@@ -448,7 +455,8 @@ bool HandleKey(s32 action, Player* pPlayer)
         }
         // M opens the MAP at once, unless a control uses it. The MAP needs the SDL renderer.
 #if defined(PAUSE_MAP)
-        const bool map = action == kOpenMapAction || (action == DIK_M && !KeyBound(DIK_M));
+        f32 page[4];
+        const bool map = (action == kOpenMapAction || (action == DIK_M && !KeyBound(DIK_M))) && !MapOnHudScreen(page);
 #else
         const bool map = false;
 #endif
@@ -477,7 +485,10 @@ bool HandleKey(s32 action, Player* pPlayer)
         }
         PortMenu::OfferRadio(StationName());
 #if defined(PAUSE_MAP)
-        PortMenu::OfferMap();
+        if (!MapOnHudScreen(page))
+        {
+            PortMenu::OfferMap();
+        }
 #endif
         u8 sections[7];
         PortMenu::OfferStatistics(StatSections(sections));
@@ -749,25 +760,32 @@ static void DrawPosition(f32 scale, f32 briefRight, f32 briefTop)
 // controls, so that nothing covers the map.
 static bool sOnMap;
 
-static void DrawMapPage(f32 scale)
+static void DrawMapPage(f32 scale, const f32* pPage)
 {
-    const f32 width = static_cast<f32>(gViewCamera->mScreenPxWidth), height = static_cast<f32>(gViewCamera->mScreenPxHeight);
+    const f32 pageLeft = pPage[0], pageTop = pPage[1], width = pPage[2] - pPage[0], height = pPage[3] - pPage[1];
     const f32 margin = PortSettings::SafeArea();
+    const bool stylus = PortHudScreen::LayoutPixels();
 #if defined(__ANDROID__)
     const s32 hints = PortTouch::Shown() ? 2 : PortMenu::PadMode();
 #else
-    const s32 hints = PortMenu::PadMode();
+    const s32 hints = stylus ? 3 : PortMenu::PadMode();
 #endif
     const s32 kNumHints = 5;
     // Q, E and M work by position: labelled as this keyboard has them.
     wchar_t zoom[48], back[48];
     swprintf(zoom, PortSettings::Translate(L"WHEEL OR %lc AND %lc - ZOOM"), PortMenu::KeyCap(DIK_Q), PortMenu::KeyCap(DIK_E));
     swprintf(back, PortSettings::Translate(L"ESC OR %lc - BACK"), PortMenu::KeyCap(DIK_M));
-    const wchar_t* const kHints[3][kNumHints] = {
+    const wchar_t* const kHints[4][kNumHints] = {
         {L"ARROWS OR DRAG - MOVE", zoom, L"ENTER OR CLICK - WAYPOINT", L"SPACE - BACK TO YOU", back},
         {L"LEFT STICK - MOVE", L"RIGHT STICK - ZOOM", L"A - WAYPOINT", L"X - BACK TO YOU", L"B - BACK"},
         {L"DRAG - MOVE", L"PINCH - ZOOM", L"TAP - WAYPOINT", L"", L""},
+        {L"DRAG - MOVE", L"TAP - WAYPOINT", L"", L"", L""}, // a stylus: one pointer, the buttons zoom
     };
+    s32 numHints = 0;
+    while (numHints < kNumHints && kHints[hints][numHints][0])
+    {
+        numHints++;
+    }
     // The key's column as wide as its texts, smaller where they would take more than about a quarter of the screen.
     UseFrontendStyle(false);
     f32 inner = PortMenu::ScreenText(L"MAP", 0, 0, scale, false, false);
@@ -789,20 +807,22 @@ static void DrawMapPage(f32 scale)
         scale *= maxInner / inner;
         inner = maxInner;
     }
-    const f32 pad = 6 * scale, iconColumn = 27 * scale, lineHeight = 14 * scale, buttonHeight = 22 * scale;
-    const f32 keyRight = width * (1 - margin) - 8 * scale, keyLeft = keyRight - inner;
+    // The buttons no smaller than a fingertip or a stylus can hit on a small screen.
+    const f32 kMinButtonHeight = 20.0f;
+    const f32 pad = 6 * scale, iconColumn = 27 * scale, lineHeight = 14 * scale, buttonHeight = fmaxf(22 * scale, kMinButtonHeight);
+    const f32 keyRight = pageLeft + width * (1 - margin) - 8 * scale, keyLeft = keyRight - inner;
     const f32 columnLeft = keyLeft - pad - 4 * scale;
-    const f32 columnTop = height * margin + 8 * scale, columnBottom = height * (1 - margin) - 8 * scale;
-    const f32 hintsTop = columnBottom - kNumHints * lineHeight;
+    const f32 columnTop = pageTop + height * margin + 8 * scale, columnBottom = pageTop + height * (1 - margin) - 8 * scale;
+    const f32 hintsTop = columnBottom - numHints * lineHeight;
     const f32 buttons[4] = {keyLeft, hintsTop - pad - buttonHeight, keyRight, hintsTop - pad};
     const f32 keyTop = columnTop + 24 * scale;
 
-    if (PortMinimap::DrawCityBase(0, 0, columnLeft, height, mapScale * 1.5f, buttons))
+    if (PortMinimap::DrawCityBase(pageLeft, pageTop, columnLeft, pPage[3], mapScale * 1.5f, buttons) && !stylus)
     {
         LeaveMap();
         return;
     }
-    PortMinimap::DrawShade(columnLeft, 0, width, height);
+    PortMinimap::DrawShade(columnLeft, pageTop, pPage[2], pPage[3]);
 
     PortMinimap::DrawCityMarkers();
 
@@ -824,7 +844,7 @@ static void DrawMapPage(f32 scale)
     {
         PortMenu::ScreenText(PortMinimap::LegendName(i), keyLeft + iconColumn, keyTop + i * row + row / 2 - 5 * scale, scale, true);
     }
-    for (s32 i = 0; i < kNumHints; i++)
+    for (s32 i = 0; i < numHints; i++)
     {
         PortMenu::ScreenText(kHints[hints][i], keyLeft, hintsTop + i * lineHeight, scale, true);
     }
@@ -859,17 +879,32 @@ void Draw()
     const f32 menuTop = top + 10 * scale;
     PortMenu::OfferRadio(sNetwork ? NULL : StationName());
 #if defined(PAUSE_MAP)
-    if (PortMenu::OnMap())
+    f32 page[4];
+    const bool hudMap = !sNetwork && MapOnHudScreen(page);
+    if (hudMap || PortMenu::OnMap())
     {
         if (!sOnMap)
         {
             PortMinimap::OpenCityMap();
         }
         sOnMap = true;
-        DrawMapPage(scale);
+    }
+    else
+    {
+        sOnMap = false;
+    }
+    if (hudMap)
+    {
+        PortHudScreen::SetGroup(PortHudScreen::kMap);
+        DrawMapPage(fminf((page[2] - page[0]) / 640.0f, (page[3] - page[1]) / 480.0f) * (1 - 2 * PortSettings::SafeArea()), page);
+        PortHudScreen::SetGroup(PortHudScreen::kWorld);
+    }
+    else if (sOnMap)
+    {
+        const f32 screen[4] = {0, 0, static_cast<f32>(gViewCamera->mScreenPxWidth), static_cast<f32>(gViewCamera->mScreenPxHeight)};
+        DrawMapPage(scale, screen);
         return;
     }
-    sOnMap = false;
 #endif
     f32 briefRight;
     f32 briefTop;
