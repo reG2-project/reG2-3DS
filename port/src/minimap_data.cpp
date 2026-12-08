@@ -806,6 +806,27 @@ void BuildStyled()
     styled.mPixels = sPictures[kMapSlot][0].mPixels;
     styled.mWidth = styled.mHeight = kMapTexels;
     styled.mVersion++;
+    // Built again only when the map, the territories or their colours changed.
+    static u32 sBuiltKey;
+    u32 key = 2166136261u ^ sPictures[kMapSlot][0].mVersion;
+    const auto mix = [&key](const void* p, size_t size) {
+        for (size_t i = 0; i < size; i++)
+        {
+            key = (key ^ static_cast<const u8*>(p)[i]) * 16777619u;
+        }
+    };
+    mix(colours.data(), colours.size() * sizeof(colours[0]));
+    for (const Turf& turf : sTurfs)
+    {
+        const size_t g = std::find(sGangs.begin(), sGangs.end(), turf.mGang) - sGangs.begin();
+        mix(&g, sizeof(g));
+        mix(turf.mRect, sizeof(turf.mRect));
+    }
+    if (sPictures[kStyledSlot][0].mVersion && key == sBuiltKey)
+    {
+        return;
+    }
+    sBuiltKey = key;
     for (s32 ty = 0; ty < kMapTexels; ty++)
     {
         for (s32 tx = 0; tx < kMapTexels; tx++)
