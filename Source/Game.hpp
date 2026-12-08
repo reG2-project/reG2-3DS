@@ -4,7 +4,13 @@
 #include "fix16.hpp"
 
 // Maximum number of players in a (network) game
-#define MAX_PLAYERS 6
+#if defined(GTA2_PORT)
+// Port: network games of more players (port/net/core/player_limit.hpp); the original has 6
+    #include "../port/net/core/player_limit.hpp"
+    #define MAX_PLAYERS NET_MAX_PLAYERS
+#else
+    #define MAX_PLAYERS 6
+#endif
 
 class Player;
 class Sprite;
@@ -96,6 +102,11 @@ class Game
     EXPORT bool IsSpriteInAnyPlayerView(Sprite* pSprite, s32 wide_view) const;
     EXPORT bool IsSpriteInPlayerView(Sprite* pSprite, u8 player_idx, s32 wide_view) const;
     EXPORT bool IsSpriteInPlayerBounds(Sprite* pSprite, u8 player_idx, Fix16 margin) const;
+#if defined(GTA2_PORT)
+    // Port: the player ped nearest to (x, y), a wanted one before any other if asked; mLocalPlayer's alone outside a
+    // network game, every player's in one (a server's mLocalPlayer is just its first slot)
+    class Ped* PortNearestPlayerPed(Fix16 x, Fix16 y, bool bWantedFirst) const;
+#endif
     EXPORT bool IsSpriteCameraSubjectForPlayer(Sprite* pSprite, u8 player_idx) const;
     EXPORT bool IsPointOnScreen(Fix16 x, Fix16 y);
     EXPORT bool IsRectVisibleToAnyPlayer(Fix16_Rect* pBounds);
@@ -138,7 +149,7 @@ class Game
     char_type mUnused3E; // 0x3E
     char_type mUnused3F; // 0x3F
 };
-GTA2_ASSERT_SIZEOF_ALWAYS(Game, 0x40);
+GTA2_ASSERT_SIZEOF_ALWAYS(Game, 0x40 + (MAX_PLAYERS - 6) * 4);
 
 EXTERN_GLOBAL(Game*, gGame_0x40);
 

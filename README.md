@@ -59,6 +59,10 @@ The game itself plays like the original. The changes are about the screens and t
 
 Off unless you turn them on: SHOW FPS, and FRAME LIMIT 60 (New 3DS only).
 
+On from the first start, and changeable in OPTIONS > GAME: AUTOSAVE, RETRY JOBS and FRENZY RESPAWN. The 3DS
+keeps the original's look: the PC version's graphics effects (shadows, smoke, bloom and the like) are not
+there, so there is no CLASSIC or ENHANCED style to choose.
+
 ![Explosions at night](docs/images/3ds_explosions.png) ![Pause map](docs/images/3ds_pause_map.png)
 
 ## Controls
@@ -81,7 +85,6 @@ pad) and CLASSIC D-PAD.
 
 ## Not there yet
 
-- intro movies (no Bink decoder on the 3DS)
 - multiplayer
 - testing on a real New 3DS
 
@@ -96,6 +99,15 @@ devkitARM with clang, in the official devkitPro Docker image. Details in
 - [SDL3](https://libsdl.org), [libctru and citro3d](https://github.com/devkitPro), devkitARM.
 - [OpenDSP](https://github.com/Cellenseres/OpenDSP) (BSD-2), so you don't need a DSP firmware dump.
 - The logo uses the [Michroma](https://github.com/googlefonts/Michroma-font) font (OFL).
+
+## License
+
+Based on reG2, https://github.com/reG2-project/reG2.
+
+The port's own code (`port/`) and the workflows (`.github/`) are under the
+[GNU AGPL 3.0 or later](port/LICENSE): if you share or host a modified version, share its source too, and
+keep the "Based on reG2" attribution ([`port/NOTICE`](port/NOTICE)). The game code in `Source/` comes from
+gta2_re, which has no license, and is not ours to license.
 
 Grand Theft Auto and GTA2 are trademarks of Take-Two Interactive. Not affiliated with Rockstar Games or
 Take-Two. No game data included.

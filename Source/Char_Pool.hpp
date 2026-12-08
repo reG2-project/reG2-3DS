@@ -4,6 +4,10 @@
 #include "Ped.hpp"
 #include "Pool.hpp"
 #include "char.hpp"
+#if defined(GTA2_PORT)
+#include "sprite.hpp"
+#include <stdlib.h>
+#endif
 
 class Camera;
 
@@ -13,6 +17,19 @@ class CharPool
     __forceinline CharPool()
     {
     }
+
+#if defined(GTA2_PORT)
+    // Port: zeroed, as the original's fresh heap gave it: the game reads members it never sets (Ped::mBf224's top bits,
+    // Char::mJumpScaleCounter), so that a heap's old contents don't make two replays of one recording differ
+    static void* operator new(size_t size)
+    {
+        return ::calloc(1, size);
+    }
+    static void operator delete(void* p)
+    {
+        ::free(p);
+    }
+#endif
 
     EXPORT ~CharPool();
 
@@ -122,6 +139,18 @@ class PedPool
     {
     }
 
+#if defined(GTA2_PORT)
+    // Port: zeroed, as CharPool
+    static void* operator new(size_t size)
+    {
+        return ::calloc(1, size);
+    }
+    static void operator delete(void* p)
+    {
+        ::free(p);
+    }
+#endif
+
     EXPORT ~PedPool();
 
     // 9.6f 0x403890
@@ -146,6 +175,7 @@ class PedPool
             Ped* pNext = pCurrItem->mpNext;
 #if defined(GTA2_PORT)
             PortPrefetch::Next(pNext);
+            PortRand::Scope portRandScope(pCurrItem); // a ped's draws (and its char's) are its own (a network game)
 #endif
 
             if (pCurrItem->PoolUpdate())
@@ -206,6 +236,23 @@ EXTERN_GLOBAL(PedPool*, gPedPool);
 EXTERN_GLOBAL(CharPool*, gChar_B4_Pool);
 
 EXTERN_GLOBAL(PedListNodePool*, gChar_8_Pool);
+
+#if defined(GTA2_PORT)
+// Ped slots the ambient spawns (pedestrians, traffic drivers, train passengers) leave for players, scripts and police
+const s32 kPortAmbientPedReserve = 8;
+
+// Room for n peds, each with a char if withChars (port/src/pool/guard.hpp); false logs <what> as skipped
+inline bool PortRoomForPeds(s32 n, bool withChars, const char* what)
+{
+    // A char's sprite takes a collision shape and, drawn, a visual one
+    if (gPedPool->mPool.PortRoom(n) && (!withChars || (gChar_B4_Pool->mPool.PortRoom(n) && gSpriteShapePool->mPool.PortRoom(2 * n))))
+    {
+        return true;
+    }
+    PortPool::Skipped(what);
+    return false;
+}
+#endif
 
 EXTERN_GLOBAL(u8, gNumPolicePedsInRangeScreen);
 

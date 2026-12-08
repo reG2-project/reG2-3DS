@@ -24,6 +24,11 @@
 #if defined(GTA2_PORT_SDL)
 void port_LampLight(f32 dx, f32 dy, f32 width);
 #endif
+#if defined(GTA2_PORT_SDL) && !defined(__3DS__)
+// FIRE SMOKE's lights (PC only: the 3DS has no smoke shading).
+void port_AddSmokeLight(SLight* pLight);
+#define PORT_SMOKE_LIGHTS
+#endif
 
 namespace PortLights
 {
@@ -41,6 +46,10 @@ const u32 kElectric = 0xFF5080FF;
 const u32 kExhaust = 0xFFFFD8A0;
 u8 sPixels[256 * 256];
 f32 sMinX, sMinY, sMaxX, sMaxY;
+#if defined(PORT_SMOKE_LIGHTS)
+// SmokeLights: AddLight's lights go to the smoke only, their intensity times this; 0 for the world's.
+f32 sSmokeScale;
+#endif
 
 // Lamp centres in sprite pixels by delta, as LampPosition finds them; the delta's data identifies it.
 struct LampCentre
@@ -115,15 +124,34 @@ void AddLight(f32 x, f32 y, f32 z, f32 radius, s32 intensity, u32 colour, f32 dx
     {
         return;
     }
+#if defined(PORT_SMOKE_LIGHTS)
+    if (sSmokeScale > 0.0f)
+    {
+        intensity = static_cast<s32>(intensity * sSmokeScale);
+    }
+#endif
+    // The radius has 8 bits: a large blast's 8.7 blocks would wrap to under one.
+    const u32 radius32 = radius * 32 > 255.0f ? 255 : static_cast<u32>(radius * 32);
     SLight light;
-    light.field_0 = 0x10000 | static_cast<u32>(radius * 32) << 8 | (intensity > 255 ? 255 : intensity);
+    light.field_0 = 0x10000 | radius32 << 8 | (intensity > 255 ? 255 : intensity);
     light.field_4_x = x;
     light.field_8_y = y;
     light.field_C_z = z;
     light.field_10_colour = colour;
+#if defined(PORT_SMOKE_LIGHTS)
+    if (sSmokeScale > 0.0f)
+    {
+        port_AddSmokeLight(&light);
+        return;
+    }
+#endif
 #if defined(GTA2_PORT_SDL)
     pgbh_AddLight(&light);
-    port_LampLight(dx, dy, width);
+    // Only lamps (headlights, brake lights: beams) stop just above themselves; flames and blasts light upward too.
+    if (width > 0.0f)
+    {
+        port_LampLight(dx, dy, width);
+    }
 #else
     // The original renderer has no beams: a point light a third of the range ahead.
     light.field_4_x += dx * radius / 3;
@@ -132,7 +160,7 @@ void AddLight(f32 x, f32 y, f32 z, f32 radius, s32 intensity, u32 colour, f32 dx
 #endif
 }
 
-void CarLights(Car* pCar, bool headlights, bool effects)
+void CarLights(Car* pCar)
 {
     Sprite* pSprite = pCar->mCarSprite;
     if (!pSprite || pSprite->mZoom)
@@ -157,12 +185,12 @@ void CarLights(Car* pCar, bool headlights, bool effects)
     {
         f32 x;
         f32 y;
-        if (headlights && bits.mask_bit(kHead[i]) && LampPosition(pSprite, kHeadlightDelta, i == 1, x, y))
+        if (bits.mask_bit(kHead[i]) && LampPosition(pSprite, kHeadlightDelta, i == 1, x, y))
         {
             AddLight(x, y, z, 1.2f, 110, kHalogen, fx, fy, 0.06f);
         }
         // A small red glow behind a brake light while the game shows it lit (Car::UpdateBrakeLights).
-        if (effects && bits.mask_bit(kBrake[i]) && LampPosition(pSprite, kBrakeLightDelta, i == 1, x, y))
+        if (bits.mask_bit(kBrake[i]) && LampPosition(pSprite, kBrakeLightDelta, i == 1, x, y))
         {
             AddLight(x, y, z, 0.45f, 105, kRed, -fx, -fy, 0.06f);
         }
@@ -200,9 +228,10 @@ f32 Flame(u32 seed, u32 step)
 // Flame() between the last two logic steps, as the sprites are drawn.
 f32 FlameNow(u32 seed)
 {
-    const u32 step = PortFrameLoop::StepCount();
+    const f64 steps = PortFrameLoop::WorldSeconds() / 0.033;
+    const u32 step = static_cast<u32>(steps);
     const f32 prev = Flame(seed, step - 1);
-    return prev + (Flame(seed, step) - prev) * PortFrameLoop::DrawAlpha();
+    return prev + (Flame(seed, step) - prev) * static_cast<f32>(steps - step);
 }
 
 // Blasts flash over their first steps (the countdown starts at 100); fires glow while they burn. Molotov
@@ -243,14 +272,47 @@ void ExplosionLight(const Explosion& explosion)
         case explosion_type::building_315_25:
         case explosion_type::no_ring_32:
         case explosion_type::small_33:
-            AddLight(x, y, z, 6.0f, static_cast<s32>((explosion.mTimer - 25) * 255 / 60 * (0.8f + 0.2f * FlameNow(explosion.mId))),
-                     kFire);
+        {
+            // As big as the blast (Explosion::GetBlastRadius: half a block for grenades, rockets and molotov bursts, a
+            // block for a car's, two for the large ones): its light reaches further and is brighter.
+            const f32 size = 0.55f + 0.45f * explosion.GetBlastRadius().ToFloat();
+            AddLight(x, y, z, 6.0f * size,
+                     static_cast<s32>((explosion.mTimer - 25) * 255 / 60 * (0.8f + 0.2f * FlameNow(explosion.mId)) * size), kFire);
             break;
+        }
         default:
             break;
     }
 }
 } // namespace
+
+#if defined(PORT_SMOKE_LIGHTS)
+void SmokeLights(f32 scale)
+{
+    if (scale <= 0.0f || !PortSettings::LightEffects())
+    {
+        return;
+    }
+    // Every fire and blast in the map: there are few, and the smoke can be seen far from them.
+    sMinX = sMinY = -8.0f, sMaxX = sMaxY = 264.0f;
+    sSmokeScale = scale;
+    for (s32 i = 0; gExplosionPool_7A8 && i < 40; i++)
+    {
+        if (gExplosionPool_7A8->mbUsed[i])
+        {
+            ExplosionLight(gExplosionPool_7A8->mExplosions[i]);
+        }
+    }
+    for (s32 i = 0; gExplosionPool_3D4 && i < 20; i++)
+    {
+        if (gExplosionPool_3D4->mbUsed[i])
+        {
+            ExplosionLight(gExplosionPool_3D4->mExplosions[i]);
+        }
+    }
+    sSmokeScale = 0.0f;
+}
+#endif
 
 void Submit(s32 min_x, s32 min_y, s32 max_x, s32 max_y)
 {
@@ -261,9 +323,9 @@ void Submit(s32 min_x, s32 min_y, s32 max_x, s32 max_y)
         return;
     }
     sMinX = min_x - 6.0f, sMinY = min_y - 6.0f, sMaxX = max_x + 6.0f, sMaxY = max_y + 6.0f;
-    for (Car* pCar = gCar_BC_Pool ? gCar_BC_Pool->GetFirstCar_420E50() : NULL; pCar; pCar = pCar->mpNext)
+    for (Car* pCar = headlights && gCar_BC_Pool ? gCar_BC_Pool->GetFirstCar_420E50() : NULL; pCar; pCar = pCar->mpNext)
     {
-        CarLights(pCar, headlights, effects);
+        CarLights(pCar);
     }
     if (!effects)
     {

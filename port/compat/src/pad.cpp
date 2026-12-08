@@ -2,7 +2,7 @@
 // of the pad that gave the last input. The game never sees them as devices: in game, each control's pad binding (pad_<n> in
 // the registry's Control key, next to the keyboard's <n>) presses that control's keyboard key, so
 // both work at once with the game's keyboard code; Start opens the pause menu (Escape), which the
-// d-pad, A and B drive, as they answer the quit message. In the frontend it drives the menus as the
+// d-pad, A and B drive (LB and RB change LOAD GAME's city), as they answer the quit message. In the frontend it drives the menus as the
 // arrows, Enter and Escape. With TWIN STICK on foot, the sticks move and aim (port_TwinStickInput) and RT
 // attacks. Each control's second key (alt_<n>), a key, mouse button or wheel notch, presses it the same way.
 #define DIRECTINPUT_VERSION 0x0700
@@ -33,6 +33,9 @@ const int kMaxGamepads = 8;
 SDL_Gamepad* sGamepads[kMaxGamepads];
 int sNumGamepads;
 SDL_Gamepad* sActivePad; // the last to give an input
+// Each open pad's axes as last reported: an axis is an input when it crosses the threshold, not when its first report
+// finds it beyond (a resting trigger or a worn stick).
+Sint16 sAxisLast[kMaxGamepads][SDL_GAMEPAD_AXIS_COUNT];
 enum Mode
 {
     kKeyboardMode,
@@ -46,7 +49,7 @@ bool sPrevCode[256];
 int sCapturedKey = -1;
 int sCapturedPad = -1;
 bool sMigrated;
-bool sMenuBlocked; // back from a game with a button still down: the menus wait for its release
+bool sMenuBlocked; // back from a game with a button or W, A, S or D still down: the menus wait for its release
 bool sAccelHeld; // R (RT) held since the player drove or was getting into a vehicle: it attacks once pressed again
 bool sMouseAims; // the mouse was used in game after the pad
 bool sKeyDown[256]; // by DIK code
@@ -57,6 +60,9 @@ int sPad[kNumControls]; // pad_<n>, read once: port_UpdatePad wants them several
 bool sPadRead;
 int sWheelCode; // a wheel notch holds its control down for two steps
 unsigned sWheelUntil;
+SDL_Gamepad* sRumblePad; // shaking (port_Rumble) until sRumbleEnd, in SDL ticks
+float sRumbleStrength;
+Uint64 sRumbleEnd;
 
 const SDL_GamepadButton kButtons[] = {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST,
                                       SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,
@@ -230,9 +236,22 @@ void WriteControl(const char* format, int control, DWORD value)
     }
 }
 
+// Read in every message loop poll (port_UpdatePad): from the registry again only once it changed.
 DWORD KeyFor(int control)
 {
-    return ReadControl("%d", control, kDefaultKeys[control]) & 0xFF;
+    static DWORD sKeys[kNumControls];
+    static unsigned sKeysGeneration;
+    static bool sKeysRead;
+    if (!sKeysRead || sKeysGeneration != port_RegistryGeneration())
+    {
+        for (int i = 0; i < kNumControls; i++)
+        {
+            sKeys[i] = ReadControl("%d", i, kDefaultKeys[i]) & 0xFF;
+        }
+        sKeysRead = true;
+        sKeysGeneration = port_RegistryGeneration();
+    }
+    return sKeys[control];
 }
 
 bool AltDown(int control)
@@ -441,6 +460,10 @@ void port_OpenGamepad()
         {
             if (SDL_Gamepad* pPad = SDL_OpenGamepad(pIds[i]))
             {
+                for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT; a++)
+                {
+                    sAxisLast[sNumGamepads][a] = SDL_GetGamepadAxis(pPad, static_cast<SDL_GamepadAxis>(a));
+                }
                 sGamepads[sNumGamepads++] = pPad;
                 sActivePad = sActivePad ? sActivePad : pPad;
                 ReadPadsAgain();
@@ -450,9 +473,49 @@ void port_OpenGamepad()
     SDL_free(pIds);
 }
 
+// Whether the pads or the second keys hold a control down (0 forward to 11 special 3), as the game gets it.
+bool port_ControlHeld(int control)
+{
+    return control >= 0 && control < kNumControls && sHeld[control];
+}
+
 bool port_PadMode()
 {
     return sMode == kPadMode || !PortPlatform::Has(PortPlatform::kKeyboard);
+}
+
+SDL_Gamepad* port_ActivePad()
+{
+    return sActivePad;
+}
+
+void port_Rumble(float low, float high, int ms)
+{
+    const Uint64 now = SDL_GetTicks();
+    const float strength = low > high ? low : high;
+    // The shake playing goes on unless this one is clearly stronger, or it has less than half this one's time left.
+    if (!sActivePad || (sActivePad == sRumblePad && now < sRumbleEnd && strength < sRumbleStrength * 1.2f &&
+                        sRumbleEnd - now > static_cast<Uint64>(ms / 2)))
+    {
+        return;
+    }
+    if (sRumblePad != sActivePad)
+    {
+        port_StopRumble();
+    }
+    SDL_RumbleGamepad(sActivePad, static_cast<Uint16>(low * 0xFFFF), static_cast<Uint16>(high * 0xFFFF), static_cast<Uint32>(ms));
+    sRumblePad = sActivePad;
+    sRumbleStrength = strength;
+    sRumbleEnd = now + ms;
+}
+
+void port_StopRumble()
+{
+    if (sRumblePad && SDL_GetTicks() < sRumbleEnd)
+    {
+        SDL_RumbleGamepad(sRumblePad, 0, 0, 0);
+    }
+    sRumblePad = NULL;
 }
 
 bool port_MouseMode()
@@ -462,6 +525,10 @@ bool port_MouseMode()
 
 int port_GetPadBinding(int control)
 {
+    if (control < 0 || control >= kNumControls)
+    {
+        return 0;
+    }
     if (!sPadRead)
     {
         if (!sMigrated)
@@ -481,6 +548,10 @@ int port_GetPadBinding(int control)
 
 void port_SetPadBinding(int control, int code)
 {
+    if (control < 0 || control >= kNumControls)
+    {
+        return;
+    }
     port_GetPadBinding(control);
     sPad[control] = code;
     WriteControl("pad_%d", control, static_cast<DWORD>(code));
@@ -488,17 +559,40 @@ void port_SetPadBinding(int control, int code)
 
 int port_DefaultPadBinding(int control)
 {
+    if (control < 0 || control >= kNumControls)
+    {
+        return 0;
+    }
     return kDefaultPad[control];
 }
 
 int port_GetAltBinding(int control)
 {
+    if (control < 0 || control >= kNumControls)
+    {
+        return 0;
+    }
     if (!sAltRead)
     {
         sAltRead = true;
+        const DWORD kUnsaved = 0xFFFFFFFF;
+        bool unsaved[kNumControls];
         for (int i = 0; i < kNumControls; i++)
         {
-            sAlt[i] = static_cast<int>(ReadControl("alt_%d", i, static_cast<DWORD>(kDefaultAlt[i])));
+            const DWORD saved = ReadControl("alt_%d", i, kUnsaved);
+            unsaved[i] = saved == kUnsaved;
+            sAlt[i] = static_cast<int>(unsaved[i] ? static_cast<DWORD>(kDefaultAlt[i]) : saved);
+        }
+        // A default the player already uses on another control stays unbound.
+        for (int i = 0; i < kNumControls; i++)
+        {
+            for (int j = 0; unsaved[i] && sAlt[i] && j < kNumControls; j++)
+            {
+                if (j != i && (sAlt[j] == sAlt[i] || static_cast<int>(KeyFor(j)) == sAlt[i]))
+                {
+                    sAlt[i] = 0;
+                }
+            }
         }
     }
     return sAlt[control];
@@ -506,6 +600,10 @@ int port_GetAltBinding(int control)
 
 void port_SetAltBinding(int control, int code)
 {
+    if (control < 0 || control >= kNumControls)
+    {
+        return;
+    }
     port_GetAltBinding(control);
     sAlt[control] = code;
     WriteControl("alt_%d", control, static_cast<DWORD>(code));
@@ -513,6 +611,10 @@ void port_SetAltBinding(int control, int code)
 
 int port_DefaultAltBinding(int control)
 {
+    if (control < 0 || control >= kNumControls)
+    {
+        return 0;
+    }
     return kDefaultAlt[control];
 }
 
@@ -568,6 +670,9 @@ void port_AddPadMenuKeys(BYTE* pKeys)
         {Button(kButtons[PortPlatform::MenuSelectButton()]) || Button(SDL_GAMEPAD_BUTTON_START), DIK_RETURN},
         {Button(kButtons[PortPlatform::MenuBackButton()]) || Button(SDL_GAMEPAD_BUTTON_BACK), DIK_ESCAPE},
         {Button(SDL_GAMEPAD_BUTTON_WEST), DIK_DELETE},
+        // The frontend's LOAD GAME changes city with them.
+        {!port_GameRunning() && Button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER), DIK_PRIOR},
+        {!port_GameRunning() && Button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER), DIK_NEXT},
     };
     for (const auto& k : keys)
     {
@@ -575,6 +680,12 @@ void port_AddPadMenuKeys(BYTE* pKeys)
         {
             pKeys[k.mDik] = 0x80;
         }
+    }
+    // W, S, A and D by position as the arrows, whatever the controls.
+    const DWORD kMoveKeys[4][2] = {{DIK_W, DIK_UP}, {DIK_S, DIK_DOWN}, {DIK_A, DIK_LEFT}, {DIK_D, DIK_RIGHT}};
+    for (int i = 0; i < 4 && port_FrontendActive() && !port_FrontendTyping(); i++)
+    {
+        pKeys[kMoveKeys[i][1]] |= pKeys[kMoveKeys[i][0]] & 0x80;
     }
 }
 
@@ -608,7 +719,9 @@ void port_PadEvent(const SDL_Event& e)
                 {
                     SDL_Gamepad* pPad = sGamepads[i];
                     sGamepads[i] = sGamepads[--sNumGamepads];
+                    memcpy(sAxisLast[i], sAxisLast[sNumGamepads], sizeof(sAxisLast[i]));
                     sActivePad = sActivePad == pPad ? (sNumGamepads ? sGamepads[0] : NULL) : sActivePad;
+                    sRumblePad = sRumblePad == pPad ? NULL : sRumblePad;
                     SDL_CloseGamepad(pPad);
                     ReadPadsAgain();
                     break;
@@ -630,10 +743,20 @@ void port_PadEvent(const SDL_Event& e)
             }
             break;
         case SDL_EVENT_GAMEPAD_AXIS_MOTION:
-            if ((e.gaxis.value > kThreshold || e.gaxis.value < -kThreshold) && PadInput(e.gaxis.which))
+            for (int i = 0; i < sNumGamepads && e.gaxis.axis < SDL_GAMEPAD_AXIS_COUNT; i++)
             {
-                sMode = kPadMode;
-                sMouseAims = false;
+                if (SDL_GetGamepadID(sGamepads[i]) != e.gaxis.which)
+                {
+                    continue;
+                }
+                Sint16& last = sAxisLast[i][e.gaxis.axis];
+                const bool crossed = last <= kThreshold && last >= -kThreshold && (e.gaxis.value > kThreshold || e.gaxis.value < -kThreshold);
+                last = e.gaxis.value;
+                if (crossed && PadInput(e.gaxis.which))
+                {
+                    sMode = kPadMode;
+                    sMouseAims = false;
+                }
             }
             sAxisRead &= ~(1u << e.gaxis.axis);
             sAxisEvented |= SDL_GetGamepadFromID(e.gaxis.which) == sActivePad ? 1u << e.gaxis.axis : 0;
@@ -676,7 +799,12 @@ void port_PadEvent(const SDL_Event& e)
 void port_UpdatePad()
 {
     sAxisRead &= sAxisEvented;
-    // New presses, for binding capture (Start stays the pause button).
+    if (sRumblePad && !port_RumbleAllowed())
+    {
+        port_StopRumble();
+    }
+    // New presses: the pad is the last device used, as when its events come too late for the input they make (a
+    // pad's first press as it connects); and for binding capture (Start stays the pause button).
     int codes[kNumControls + 4];
     int n = 0;
     for (int c = 0; c < 12; c++)
@@ -691,6 +819,11 @@ void port_UpdatePad()
     {
         const int code = codes[i];
         const bool down = CodeDown(code);
+        if (down && !sPrevCode[code])
+        {
+            sMode = kPadMode;
+            sMouseAims = false;
+        }
         if (down && !sPrevCode[code] && code != 7 && sCapturedPad < 0)
         {
             sCapturedPad = code;
@@ -723,18 +856,14 @@ void port_UpdatePad()
         }
         return down;
     };
-    sMenuBlocked = sMenuBlocked && anyDown();
+    sMenuBlocked = sMenuBlocked && (anyDown() || sKeyDown[DIK_W] || sKeyDown[DIK_S] || sKeyDown[DIK_A] || sKeyDown[DIK_D]);
     const bool quitShown = inGame && port_QuitMessageShown();
-    // Back in game from the pause menu or the quit message: the button that closed it stays out of the game
-    // until released.
-    static bool sWasQuitShown;
-    static bool sGameBlocked;
-    sGameBlocked = sGameBlocked || (sWasQuitShown && !quitShown);
-    sWasQuitShown = quitShown;
-    sGameBlocked = sGameBlocked && anyDown();
+    const bool gameListens = inGame && !quitShown;
     const int twin = inGame && !quitShown ? port_TwinStick() : 0;
     const bool console = Console();
     const bool accel = console ? Button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER) : CodeDown(11);
+    // RT both accelerates and, on foot in TWIN STICK, fires: held from a car or while getting in one, it stays the
+    // accelerator until released, so the player doesn't shoot as he gets in or out.
     sAccelHeld = accel && (sAccelHeld || port_Driving() || port_EnteringCar());
     // The vehicle's triggers, unless FORWARD or BACKWARD has a pad input of the player's choice.
     const bool car = inGame && !quitShown && port_Driving() && port_GetPadBinding(0) == kPadUp && port_GetPadBinding(1) == kPadDown;
@@ -771,19 +900,24 @@ void port_UpdatePad()
         const bool down = !move &&
             (console ? ConsoleDown(i, port_Driving(), twin, port_DrivingRoofGun(), dpad)
                      : pad || AltDown(i) || (twin == 1 && i == 4 && CodeDown(11) && !sAccelHeld) || (rbFires && i == 4 && CodeDown(5)));
-        Press(i, inGame && !quitShown && !sGameBlocked && down);
+        // A press begun in a menu, as the A that closes it, is the menu's: its control waits for the next one.
+        static bool sMenuPress[kNumControls];
+        sMenuPress[i] = down && (!gameListens || sMenuPress[i]);
+        Press(i, down && !sMenuPress[i]);
     }
+    // The press a control waits for is that control's, not the pause menu's.
+    const bool menuTaps = quitShown && !port_MenuCapturing();
     if (inGame)
     {
         if (start && !sPrevStart)
         {
             Tap(DIK_ESCAPE);
         }
-        if (quitShown && a && !sPrevA)
+        if (menuTaps && a && !sPrevA)
         {
             Tap(DIK_RETURN);
         }
-        if (quitShown && b && !sPrevB)
+        if (menuTaps && b && !sPrevB)
         {
             Tap(DIK_ESCAPE);
         }
@@ -792,14 +926,14 @@ void port_UpdatePad()
         {
             Tap(DIK_F1);
         }
-        // The pause menu's navigation.
-        static bool sPrevDir[4];
-        const int dirs[4] = {kPadUp, kPadDown, kPadLeft, kPadRight};
-        const DWORD keys[4] = {DIK_UP, DIK_DOWN, DIK_LEFT, DIK_RIGHT};
-        for (int d = 0; d < 4; d++)
+        // The pause menu's navigation; LB and RB change LOAD GAME's city.
+        static bool sPrevDir[6];
+        const int dirs[6] = {kPadUp, kPadDown, kPadLeft, kPadRight, 4, 5};
+        const DWORD keys[6] = {DIK_UP, DIK_DOWN, DIK_LEFT, DIK_RIGHT, DIK_PRIOR, DIK_NEXT};
+        for (int d = 0; d < 6; d++)
         {
             const bool down = CodeDown(dirs[d]);
-            if (quitShown && down && !sPrevDir[d])
+            if (menuTaps && down && !sPrevDir[d])
             {
                 Tap(keys[d]);
             }

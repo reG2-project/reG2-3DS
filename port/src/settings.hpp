@@ -13,7 +13,7 @@ enum Id
     k3dSound,
     kTextSpeed,
     kLanguage,
-    kDisplay,
+    kFullScreen,
     kBrightness,
     kLighting,
     kExplodingScores,
@@ -30,30 +30,56 @@ enum Id
     kLightEffects,
     kTextureFilter,
     kAntiAliasing,
-    kCamera,
     kShadows,
-    kCameraTilt,
-    kCameraTurnSpeed,
-    kCameraRotation,
     kPreset,
     kDayLength,
     kStartTime,
     kClock,
     kControls,
     kAimCamera,
+    kStrafeAnimation,
+    kVibration,
+    kBlood,
+    kUpdateCheck,
     kShowFps,
+    kAutosave,
+    kRetry,
+    kKfRespawn,
+    kInfiniteLives,
+    kAmbientOcclusion,
+    kFireEffects,
+    kCrosshair,
+    kMinimap,
+    kMinimapOnly,
+    kMinimapSkin,
+    kCarCamera,
+    kCarZoom,
+    kTouchControls,
+    kTouchSize,
+    kTouchOpacity,
     kCount,
+    // Group titles in the pages' lists: the settings after one, up to the next, are under it.
+    kSavesGroup,
+    kDifficultyGroup,
+    kTimeOfDayGroup,
+    kLightingGroup,
+    kImageGroup,
+    kScreenGroup,
+    kViewGroup,
+    kHudGroup,
+    kTouchGroup,
+    kGroupsEnd,
 };
 
-// The pages: sound and text settings sit on the options page itself.
-extern const Id kGeneral[];
-extern const s32 kNumGeneral;
-extern const Id kScreen[];
-extern const s32 kNumScreen;
-extern const Id kGraphics[];
-extern const s32 kNumGraphics;
-extern const Id kView[];
-extern const s32 kNumView;
+// The settings of each options page, in their order, with their group titles.
+extern const Id kGameSettings[];
+extern const s32 kNumGameSettings;
+extern const Id kGraphicsSettings[];
+extern const s32 kNumGraphicsSettings;
+extern const Id kDisplaySettings[];
+extern const s32 kNumDisplaySettings;
+extern const Id kSoundSettings[];
+extern const s32 kNumSoundSettings;
 
 // The port's menu texts in the language of the loaded text table, from their English text.
 const wchar_t* Translate(const wchar_t* pEnglish);
@@ -65,7 +91,8 @@ bool LanguageInstalled(char code);
 // setting's getter gives its default.
 bool Available(Id id);
 
-// In English, as the key to Translate.
+bool IsGroup(Id id);
+// In English, as the key to Translate; a group's title.
 const wchar_t* Name(Id id);
 void Value(Id id, wchar_t* pOut);
 // The numeric settings, shown as sliders: false for the others.
@@ -81,6 +108,10 @@ void Change(Id id, s32 delta);
 // Car headlight beams, and the other added lights (lights.hpp), with the dusk and pixel lighting.
 bool Headlights();
 bool LightEffects();
+// AMBIENT OCCLUSION (ambient_occlusion.hpp).
+bool AmbientOcclusion();
+// FIRE EFFECTS: HEAT HAZE (heat_haze.hpp), smoke and embers (fire_smoke.hpp).
+bool FireEffects();
 
 // LIGHTING's DAY-NIGHT CYCLE (day_night.hpp), its CYCLE LENGTH in minutes and its START TIME, the hour a
 // level starts at.
@@ -92,24 +123,56 @@ bool Clock();
 
 // HUD SCALE: 1 for the original's size.
 f32 HudScale();
-// CAMERA: CHINATOWN turns the view with the player's vehicle (view.hpp).
-bool ChinatownCamera();
-// CAMERA TILT: the CHINATOWN camera's pitch on foot, in degrees, 0 to 15.
-s32 CameraTilt();
-// ROTATION SPEED: how fast the CHINATOWN camera turns after the vehicle, 1 to 10; 0 turns it at once.
-s32 CameraTurnSpeed();
-// ROTATION: STREETS turns the CHINATOWN camera to the street the vehicle has taken, FOLLOW after its heading.
-bool CameraFollows();
+
+// MINIMAP: a map of the streets around the player in a corner of the HUD (minimap.hpp).
+bool Minimap();
+// MINIMAP ONLY: with MINIMAP, the game's arrows round the player hidden, phones and targets on the minimap alone.
+bool MinimapOnly();
+// MINIMAP STYLE: the minimap's skin, an index of PortMinimap's kSkins (0 the police scanner, 1 the round radar).
+s32 MinimapSkin();
 
 // CONTROLS: TWIN STICK (MODERN with the console controls) moves and aims apart on foot (twin_stick.hpp).
 bool TwinStick();
 // CONTROLS CLASSIC D-PAD, with the console controls: CLASSIC on the d-pad (compat/src/pad.cpp).
 bool DpadControls();
-// AIM CAMERA: with TWIN STICK, the view looks ahead toward the aim.
+// AIM CAMERA: with TWIN STICK, the view leads along the aim.
 bool AimCamera();
+// STRAFE ANIMATION: with TWIN STICK, the legs follow the walk rather than the aim.
+bool StrafeAnimation();
+bool Crosshair();
+// VIBRATION: the gamepad shakes as the player is hit, in explosions and in crashes (rumble.hpp).
+bool Vibration();
 
-// SHOW FPS: the frame rate, CPU time and memory over the game (port/3ds/fps_overlay.cpp).
+// CHECK FOR UPDATES: the start menu shows a newer release (options_menu.hpp).
+bool UpdateCheck();
+
+// SHOW FPS: the frames drawn per second in a corner of the HUD (frame_loop.hpp); on the 3DS with CPU time and
+// memory (port/3ds/fps_overlay.cpp).
 bool ShowFps();
+
+// AUTOSAVE: a save after each job and on quitting, beside the church's (autosave.hpp).
+bool Autosave();
+
+// RETRY JOBS: a checkpoint before each job and kill frenzy, to go back to after a failure (retry.hpp).
+bool Retry();
+
+// FRENZY RESPAWN: a failed kill frenzy comes back on the map (retry.hpp).
+bool KfRespawn();
+
+// INFINITE LIVES: dying costs no life, so no GAME OVER, through the game's do_infinite_lives debug flag.
+bool InfiniteLives();
+// The flag from the setting or the registry's debug setting, from the latter alone for an attract demo.
+void ApplyInfiniteLives(bool demo);
+
+// What the setting does, or its value where that is not plain, on two lines at most under the page; NULL if
+// nothing. A setting with help has it for every value.
+const wchar_t* Help(Id id);
+
+// TOUCH CONTROLS (touch_controls.hpp): 0 AUTO, shown while the touch screen is the input in use, 1 ON, 2 OFF; their
+// SIZE (1 the usual) and OPACITY (0 to 1).
+s32 TouchControls();
+f32 TouchSize();
+f32 TouchOpacity();
 
 // SAFE AREA: the part of the screen's width or height kept clear at each edge, 0 to 0.1.
 f32 SafeArea();
@@ -119,4 +182,14 @@ s32 MaxFps();
 
 // The renderer's options from the registry, at start-up.
 void ApplyRenderOptions();
+
+// The first start's styles (welcome.hpp), both drawing a frame per screen refresh. CLASSIC: its preset, original
+// lighting and controls, church saves only; ENHANCED: its preset, day-night cycle, twin stick, AUTOSAVE, RETRY JOBS,
+// FRENZY RESPAWN. INFINITE LIVES off in both.
+enum Style
+{
+    kClassicStyle,
+    kEnhancedStyle,
+};
+void ApplyStyle(Style style);
 } // namespace PortSettings

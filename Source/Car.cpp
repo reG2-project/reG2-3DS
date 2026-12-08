@@ -1,8 +1,13 @@
 #include "Car.hpp"
 #if defined(GTA2_PORT)
+// Port: TWIN STICK aims the roof gun (HandleUserInput).
 #include "../port/src/twin_stick.hpp"
 #include "../port/src/prof.hpp"
 #include "../port/src/logic_opts.hpp"
+#if !defined(__3DS__)
+// Port: VIBRATION for the player's crashes (ApplyImpactDamage). The 3DS has no rumble.
+#include "../port/src/rumble.hpp"
+#endif
 #else
 #define PORT_PROF(part)
 #define PORT_PROF_AS(expr)
@@ -56,6 +61,10 @@
 #include "sprite.hpp"
 #include "TextTable.hpp"
 #include "winmain.hpp"
+#if defined(GTA2_PORT)
+#include "../port/src/net_hooks.hpp" // the network game's hooks (port/docs/netcode.md)
+#include "../port/src/rand/owner.hpp" // PortRand::Scope: who a random draw belongs to
+#endif
 
 // mLightFlags bits of CarLightFlags8: bEmergencyLights, bLightFlashing and bHeadlightFlash
 enum
@@ -270,7 +279,12 @@ char_type CarThreadTriggers::AddThreadTrigger(const s32& type, const s32& param,
         {
             pIter->mType = type;
             pIter->mAction = param;
+#if defined(GTA2_PORT_64BIT)
+            // Port: 64-bit, the script thread pointer at full width (port/docs/64bit.md).
+            pIter->mpScriptCmd = reinterpret_cast<intptr_t>(pScriptThread);
+#else
             pIter->mpScriptCmd = reinterpret_cast<s32>(pScriptThread);
+#endif
             pIter->mEnableState = car_thread_trigger_state::armed_1;
             pIter->mO2C = gObject_5C->NewTouchPoint(objects::savepoint_161,
                                                     xpos,
@@ -311,7 +325,7 @@ struct CarThreadTriggerCmd : SCR_CMD_HEADER
     union
     {
         u16 mIdx; // 0x8
-        ScriptThread* mThread; // 0x8
+        SCR_SLOT(ScriptThread) mThread; // 0x8
     };
     u16 mThreadId; // 0xC
     s16 mThreadStartCmd; // 0xE
@@ -1337,6 +1351,12 @@ Car* CarManager::SpawnCarOnRoadNetwork(Fix16 xpos, Fix16 ypos, s32 road_directio
                 {
                     Car* pCar =
                         SpawnCar_426E10_v2(x, y, ground_z, ReturnAngleFromRoadDirection(road_direction), car_model_type);
+#if defined(GTA2_PORT)
+                    if (!pCar)
+                    {
+                        return NULL; // a full car pool
+                    }
+#endif
                     pCar->SetupCarPhysicsAndSpriteBindingWithTrailer();
                     pCar->AllocateAI();
                     pCar->mAI->SetCar(pCar);
@@ -1391,6 +1411,14 @@ Car* CarManager::SpawnCarAt(Fix16 xpos, Fix16 ypos, Fix16 zpos, Ang16 rotation, 
 
     car_info* pCarInfo = gGtx_0x106C->get_car_info_5AA3B0(car_info_idx);
 
+#if defined(GTA2_PORT)
+    if (!gCar_BC_Pool->mPool.PortRoom() || !gSpriteShapePool->mPool.PortRoom(2))
+    {
+        PortPool::Skipped("a car");
+        return NULL;
+    }
+    PortPool::Essential essential; // the car's own lights, sirens and roof objects
+#endif
     Car* pCar;
     if (pCarInfo->IsTruckCab())
     {
@@ -1534,6 +1562,13 @@ Trailer* CarManager::SpawnCabAndTrailer(Fix16 xpos, Fix16 ypos, Ang16 rotation, 
 {
     Ang16 out_rot;
 
+#if defined(GTA2_PORT)
+    if (!gCar_BC_Pool->mPool.PortRoom(2) || !gTrailerPool->mPool.PortRoom())
+    {
+        PortPool::Skipped("a truck and trailer");
+        return NULL;
+    }
+#endif
     Car* pCab = SpawnCarAtCorrectZ(xpos, ypos, rotation, car_model);
 
     // Separate output locals: VC6 puts them in the dead xpos/ypos arg slots and keeps the
@@ -1638,9 +1673,23 @@ void CarManager::CarsService()
 
     mVisibleCarsCount = 0;
 
+#if defined(GTA2_PORT)
+    if (gPortUpdateCars)
+    {
+        gPortUpdateCars();
+    }
+    else
+#endif
     gCar_BC_Pool->mPool.UpdatePool();
 
+#if defined(GTA2_PORT)
+    {
+        PortRand::Scope portRandScope(PortRand::kTraffic); // the server's alone (a network game)
+        gTrafficSpawner_14->GenerateTraffic();
+    }
+#else
     gTrafficSpawner_14->GenerateTraffic();
+#endif
 
     if (mSpawnBlock > 0)
     {
@@ -1666,7 +1715,11 @@ bool CarManager::CanAllocateCarOfKindWithSpare(s32 type) const
         case car_kind::parked_car_9:
             return this->mParkedCars < 200;
         case car_kind::recycled_1:
+#if defined(GTA2_PORT)
+            return gCarManager_6C->mRecycledCars + gCarManager_6C->mProtoRecycledCars < PortTrafficLimit() - 1;
+#else
             return gCarManager_6C->mRecycledCars + gCarManager_6C->mProtoRecycledCars < 15;
+#endif
         case car_kind::mission_car_8:
             return this->mMissionCars < 23;
         default:
@@ -1692,7 +1745,11 @@ bool CarManager::CanAllocateCarOfKind(s32 type) const
         case car_kind::parked_car_9:
             return this->mParkedCars < 200;
         case car_kind::recycled_1:
+#if defined(GTA2_PORT)
+            return gCarManager_6C->mRecycledCars + gCarManager_6C->mProtoRecycledCars < PortTrafficLimit();
+#else
             return gCarManager_6C->mRecycledCars + gCarManager_6C->mProtoRecycledCars < 16;
+#endif
         case car_kind::mission_car_8:
             return this->mMissionCars < 24;
         default:
@@ -1869,6 +1926,10 @@ bool Car::IsEnterable() const
 MATCH_FUNC(0x43D5D0)
 EXPORT s16 Car::ApplyImpactDamage(Fix16 damage)
 {
+#if defined(GTA2_PORT) && !defined(__3DS__)
+    // Port: VIBRATION, the pad shakes as the player's car crashes, as hard as the collision's damage.
+    PortRumble::Crash(this, damage);
+#endif
     if ((mCarInfoIdx == car_model_enum::TAXI || mCarInfoIdx == car_model_enum::STYPECAB) && damage > kFpTwo_6777D4)
     {
         // Big taxi crash, time for the passengers to do a runner
@@ -3543,6 +3604,13 @@ void Car::TriggerExplosion(s32 type)
 MATCH_FUNC(0x43d840)
 void Car::HandleCarExplosion(s32 type)
 {
+#if defined(GTA2_PORT)
+    // Port: a network client's car blows up as the server's does, not when its own prediction says so
+    if (gPortCarMayExplode && !gPortCarMayExplode(this))
+    {
+        return;
+    }
+#endif
     bool bOcc2 = false;
     if (mpChaseTask)
     {
@@ -4254,6 +4322,12 @@ void Car::AttachGangIcon(u8 arrow_colour)
 {
     Object* pIcon =
         gObject_5C->NewPhysicsObj(arrow_colour + 286, kFpZero_6777CC, kFpZero_6777CC, kFpZero_6777CC, kAngZero_67791C);
+#if defined(GTA2_PORT)
+    if (!pIcon)
+    {
+        return; // a full object pool
+    }
+#endif
     mCarSprite->AttachSprite(pIcon->mSprite, kFpZero_6777CC, kFpZero_6777CC, kAngZero_67791C);
 }
 
@@ -4362,6 +4436,12 @@ void Car::PutWaterCannonOnRoof()
 {
     Object* pObject =
         gObject_5C->NewPhysicsObj(objects::water_cannon_114, kFpZero_6777CC, kFpZero_6777CC, kFpZero_6777CC, kAngZero_67791C);
+#if defined(GTA2_PORT)
+    if (!pObject)
+    {
+        return; // a full object pool
+    }
+#endif
     mCarSprite->AttachSprite(pObject->mSprite, kFpZero_6777CC, kWaterCannonOffsetY, kAng180_677326);
 }
 
@@ -4370,6 +4450,12 @@ void Car::PutTankCannonOnRoof()
 {
     Object* pObject =
         gObject_5C->NewPhysicsObj(objects::tank_cannon_148, kFpZero_6777CC, kFpZero_6777CC, kFpZero_6777CC, kAngZero_67791C);
+#if defined(GTA2_PORT)
+    if (!pObject)
+    {
+        return; // a full object pool
+    }
+#endif
     mCarSprite->AttachSprite(pObject->mSprite, kFpZero_6777CC, kTankCannonOffsetY, kAngZero_67791C);
 }
 
@@ -4377,6 +4463,12 @@ MATCH_FUNC(0x440b60)
 void Car::PutMachineGunOnRoof()
 {
     Object* pObj = gObject_5C->NewPhysicsObj(248, kFpZero_6777CC, kFpZero_6777CC, kFpZero_6777CC, kAngZero_67791C);
+#if defined(GTA2_PORT)
+    if (!pObj)
+    {
+        return; // a full object pool
+    }
+#endif
     mCarSprite->AttachSprite(pObj->mSprite, kFpZero_6777CC, kMachineGunOffsetY, kAngZero_67791C);
 }
 
@@ -4385,6 +4477,12 @@ void Car::PutTV_Antenna()
 {
     Object* pNewObj =
         gObject_5C->NewPhysicsObj(objects::tv_antenna_149, kFpZero_6777CC, kFpZero_6777CC, kFpZero_6777CC, kAngZero_67791C);
+#if defined(GTA2_PORT)
+    if (!pNewObj)
+    {
+        return; // a full object pool
+    }
+#endif
     mCarSprite->AttachSprite(pNewObj->mSprite, kFpZero_6777CC, kTvAntennaOffsetY, GetRadioTowerAngle());
 }
 
@@ -4450,6 +4548,13 @@ bool Car::HandleRoofTurretRotation(char_type left_on)
     if (IsFireTruck())
     {
         AttachedSprite* pSprite = mAttachments.GetSpriteForModel(objects::water_cannon_114);
+#if defined(GTA2_PORT)
+        // Port: a network client's car of this model can be without it (GTA2_NET_CHECKGRID reports one): nothing to turn
+        if (!pSprite)
+        {
+            return false;
+        }
+#endif
         if (left_on)
         {
             compound_add(pSprite->mOffsetRot, kFireTruckCannonRotSpeed);
@@ -4466,6 +4571,13 @@ bool Car::HandleRoofTurretRotation(char_type left_on)
     if (IsTank())
     {
         AttachedSprite* pSprite = mAttachments.GetSpriteForModel(objects::tank_cannon_148);
+#if defined(GTA2_PORT)
+        // Port: a network client's car of this model can be without it (GTA2_NET_CHECKGRID reports one): nothing to turn
+        if (!pSprite)
+        {
+            return false;
+        }
+#endif
         if (left_on)
         {
             compound_add(pSprite->mOffsetRot, kTankTurretRotSpeed);
@@ -4482,6 +4594,13 @@ bool Car::HandleRoofTurretRotation(char_type left_on)
     if (IsGunJeep())
     {
         AttachedSprite* pSprite = mAttachments.GetSpriteForModel(248);
+#if defined(GTA2_PORT)
+        // Port: a network client's car of this model can be without it (GTA2_NET_CHECKGRID reports one): nothing to turn
+        if (!pSprite)
+        {
+            return false;
+        }
+#endif
         if (left_on)
         {
             compound_add(pSprite->mOffsetRot, kGunJeepTurretRotSpeed);
@@ -4503,7 +4622,18 @@ void Car::FireCarBomb(char_type instant_bomb)
 {
     if (instant_bomb)
     {
+#if defined(GTA2_PORT)
+        // Port: a bomb fired from a truck cab goes off in its trailer, which has no driver, and the original crashes
+        // on the NULL mDriver. The bomber is the cab's driver. gtamp.com report X2, not fixed in 11.44.
+        Ped* pBomber = mDriver;
+        if (pBomber == NULL && IsTrailerCar())
+        {
+            pBomber = mpTrailer->mTruckCab->mDriver;
+        }
+        s32 ped_id = pBomber ? gPedRefTable_7F8->GetPedId(pBomber->get_ped_ref_idx()) : 0;
+#else
         s32 ped_id = gPedRefTable_7F8->GetPedId(mDriver->get_ped_ref_idx());
+#endif
         if (ped_id)
         {
             this->mExploderPedId = ped_id;
@@ -4519,6 +4649,12 @@ void Car::FireCarBomb(char_type instant_bomb)
                                                                     kFpZero_6777CC,
                                                                     kFpZero_6777CC,
                                                                     kAngZero_67791C);
+#if defined(GTA2_PORT)
+        if (!pNewObject)
+        {
+            return; // a full object pool
+        }
+#endif
         Ped* pDriver = this->mDriver;
         if (pDriver)
         {
@@ -4830,7 +4966,12 @@ void Car::TryHonkHorn(s32 horn_mode)
     {
         if (!this->mHornCooldown)
         {
+#if defined(GTA2_PORT)
+            // Port: a network client honks as the server does (port/net/engine/replica.cpp)
+            if (!IsTrainModel() && !IsTank() && ((gPortCarHornId ? gPortCarHornId(this) : mCarId) & 7) == 0)
+#else
             if (!IsTrainModel() && !IsTank() && (this->mCarId & 7) == 0)
+#endif
             {
                 if (horn_mode == 2)
                 {
@@ -4848,14 +4989,24 @@ void Car::TryHonkHorn(s32 horn_mode)
 
     if (!this->mHorn && !IsMaxDamage())
     {
+#if defined(GTA2_PORT)
+        // Port: a train's lead goes on moving without a driver once a player gets out of a carriage that stood still
+        if (this->mDriver && this->mDriver->mPlayer)
+#else
         if (this->mDriver->mPlayer)
+#endif
         {
             this->mHorn = 45;
         }
         else if (!this->mHornCooldown || bHornStarted)
         {
+#if defined(GTA2_PORT)
+            if (IsFireTruck() || IsCopCar() || IsMediCar() || IsSwatVan() || IsTank() || IsFbiCar() || IsTrainModel() ||
+                ((gPortCarHornId ? gPortCarHornId(this) : mCarId) & 3) == 0)
+#else
             if (IsFireTruck() || IsCopCar() || IsMediCar() || IsSwatVan() || IsTank() || IsFbiCar() || IsTrainModel() ||
                 (this->mCarId & 3) == 0)
+#endif
             {
                 this->mHorn = 45;
                 this->mHornCooldown = -1;
@@ -4946,6 +5097,7 @@ void Car::HandleUserInput(char_type forward_gas_on,
         bRotated = Car::HandleRoofTurretRotation(left_on);
     }
 #if defined(GTA2_PORT)
+    // Port: TWIN STICK turns the fire truck's, tank's or gun jeep's roof gun toward the aim while SPECIAL does not.
     else
     {
         PortTwinStick::AimTurret(this);
@@ -5272,6 +5424,18 @@ void Car::UpdateLights()
 MATCH_FUNC(0x442170)
 bool Car::IsCarInConditionsToDespawn() const
 {
+#if defined(GTA2_PORT)
+    // Port: the kill cam looks away from a player's corpse, but a car it lies in stays as in the original, whose view
+    // never leaves it: Player::GetPlayerCar returns it (the car radio reads it)
+    for (u8 i = 0; i < gGame_0x40->mNumPlayers; i++)
+    {
+        Player* pPlayer = gGame_0x40->mPlayers[i];
+        if (pPlayer->mInUse && pPlayer->GetPlayerCar() == this)
+        {
+            return false;
+        }
+    }
+#endif
     Ped* pDriver = mDriver;
     if ((!pDriver || !pDriver->mPlayer) && !IsVisibleToAnyPlayer())
     {
@@ -5327,7 +5491,11 @@ void Car::ManageDespawning()
     bool bOnScreenForAnyPlayer = false;
     bool bIsNotSeen = true;
 
-    if (bSkip_recycling && !IsMediCar() && !IsCopCar() && !IsFbiCar())
+    if (bSkip_recycling && !IsMediCar() && !IsCopCar() && !IsFbiCar()
+#if defined(GTA2_PORT)
+        && !gPortServerDespawns
+#endif
+    )
     {
         return;
     }
@@ -5369,6 +5537,12 @@ void Car::ManageDespawning()
         }
     }
 
+#if defined(GTA2_PORT)
+    if (gPortServerDespawns)
+    {
+        return;
+    }
+#endif
     if (((IsCopCar() || IsFireTruck() || IsSwatVan() || IsTank() || IsGunJeep() ||
           IsFbiCar()) &&
          mLastSeenTimer == 300) ||
@@ -5426,7 +5600,7 @@ EXTERN_GLOBAL(Fix16, kFPZero);
 DEFINE_GLOBAL_INIT(Fix16, kAngFix16FullCircle_66A8E4, Fix16(0x18F60, 0), 0x66A8E4);
 DEFINE_GLOBAL_INIT(Fix16, kAngFix16HalfCircle_6691EC, Fix16(0xC7B0, 0), 0x6691EC);
 // 9.6f 0x40E790
-inline Fix16 __stdcall WrapAngle(const Fix16& angle) // 9.6f inlined func
+inline Fix16 __stdcall WrapAngle(PORT_CONST Fix16& angle) // 9.6f inlined func
 {
     Fix16 result = angle;
     for (; result < kFPZero; result += kAngFix16FullCircle_66A8E4)
@@ -5443,7 +5617,7 @@ inline Fix16 __stdcall WrapAngle(const Fix16& angle) // 9.6f inlined func
 // 9.6f 0x40ECB0
 // https://decomp.me/scratch/GnD4O
 MATCH_FUNC(0x405CE0)
-EXPORT void __stdcall SmoothApproachAngle(const Fix16& target_angle, Fix16& angle_speed, Fix16& angle, Fix16& accel, Fix16& max_speed)
+EXPORT void __stdcall SmoothApproachAngle(PORT_CONST Fix16& target_angle, Fix16& angle_speed, Fix16& angle, Fix16& accel, Fix16& max_speed)
 {
     if (target_angle - angle > kAngFix16HalfCircle_6691EC)
     {
@@ -5565,6 +5739,13 @@ MATCH_FUNC(0x4427a0)
 void Car::AttachTrailer(Car* pTrailerCar)
 {
     mpTrailer = gTrailerPool->mPool.Allocate();
+#if defined(GTA2_PORT)
+    if (!mpTrailer)
+    {
+        PortPool::Skipped("a trailer hitch");
+        return;
+    }
+#endif
     mpTrailer->SetTruckCabAndTrailerCar(this, pTrailerCar);
 
     Car* pLast = NULL;
@@ -6424,6 +6605,12 @@ MATCH_FUNC(0x443f30)
 void Car::AttachLight(s32 object_type, s32 argb, s32 x_offset, s32 y_offset)
 {
     Object* pObj = gObject_5C->NewLightOfType(object_type, 0, 0, 0, argb, kFpOneAndHalf_6772AC, 200);
+#if defined(GTA2_PORT)
+    if (!pObj)
+    {
+        return; // a full object pool
+    }
+#endif
     pObj->TurnOffLight();
     mCarSprite->AttachSprite(pObj->mSprite, (kFpOne64th_677888 * x_offset), (kFpOne64th_677888 * y_offset), kAngZero_67791C);
 }
@@ -6952,8 +7139,14 @@ void TrafficSpawner::MakeTrafficForCurrCamera()
     Fix16 w;
 
     Fix16 wanted_traffic_scale;
+#if defined(GTA2_PORT)
+    // The same limit as CarManager::CanAllocateCarOfKind's (16 for the whole game in 10.5.exe)
+    if ((!bLimit_recycling || gCarManager_6C->mRecycledCars < 2) &&
+        gCarManager_6C->mRecycledCars + gCarManager_6C->mProtoRecycledCars < PortTrafficLimit())
+#else
     if ((!bLimit_recycling || gCarManager_6C->mRecycledCars < 2) &&
         gCarManager_6C->mRecycledCars + gCarManager_6C->mProtoRecycledCars != 16)
+#endif
     {
         s32 angleFace = Ang16::GetAngleFace(mCam->ComputeTargetFacingAngle());
 
@@ -7170,8 +7363,13 @@ bool TrafficSpawner::SpawnTrafficCar(s32 spawn_type, s32 arrow_direction, s32 bl
     s32 found_z;
     Fix16 ground_z;
 
+#if defined(GTA2_PORT)
+    if (gCarManager_6C->mRecycledCars + gCarManager_6C->mProtoRecycledCars >= PortTrafficLimit() ||
+        arrow_direction == blocked_direction || gCarManager_6C->mSpawnBlock > 0)
+#else
     if (gCarManager_6C->mRecycledCars + gCarManager_6C->mProtoRecycledCars == 16 || arrow_direction == blocked_direction ||
         gCarManager_6C->mSpawnBlock > 0)
+#endif
     {
         return false;
     }
@@ -7302,6 +7500,14 @@ bool TrafficSpawner::SpawnTrafficCar(s32 spawn_type, s32 arrow_direction, s32 bl
                     {
                         return false;
                     }
+#if defined(GTA2_PORT)
+                    // Port: not where another player sees it. The original spawns 5 blocks beyond this camera's edge,
+                    // which can be inside a nearby player's view (its lockstep network game did the same)
+                    if (gGame_0x40->IsRectVisibleToAnyPlayer(mRect))
+                    {
+                        return false;
+                    }
+#endif
 
                     s32 car_model;
                     u16 traffic_category;
@@ -7560,11 +7766,24 @@ bool TrafficSpawner::SpawnTrafficCar(s32 spawn_type, s32 arrow_direction, s32 bl
                                 }
                                 else
                                 {
+#if defined(GTA2_PORT)
+                                    // Its driver, or police crew, below: InitCarAIControl gives no AI to a car without one
+                                    if (!PortRoomForPeds(2 + kPortAmbientPedReserve, false, "a traffic car"))
+                                    {
+                                        return false;
+                                    }
+#endif
                                     Car* pNewCar = gCarManager_6C->SpawnCarAtCorrectZ_WithScale(car_x,
                                                                                                 car_y,
                                                                                                 ReturnAngleFromRoadDirection(arrow_direction),
                                                                                                 car_model,
                                                                                                 kFpOne_6FF778);
+#if defined(GTA2_PORT)
+                                    if (!pNewCar)
+                                    {
+                                        return false; // a full car pool
+                                    }
+#endif
                                     if (car_model != car_model_enum::SWATVAN && car_model != car_model_enum::COPCAR &&
                                         car_model != car_model_enum::JEEP && car_model != car_model_enum::EDSELFBI)
                                     {

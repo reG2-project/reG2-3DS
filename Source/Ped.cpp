@@ -1,7 +1,13 @@
 #include "Ped.hpp"
 #if defined(GTA2_PORT)
+// Port: TWIN STICK's free aim (ComputeAimAngle) and the shooters' lead (UpdateFacingAngle).
 #include "../port/src/twin_stick.hpp"
 #include "../port/src/prof.hpp"
+#include "../port/src/net_hooks.hpp" // the network game's hooks (port/docs/netcode.md)
+#if !defined(__3DS__)
+// Port: VIBRATION for the player's hits (TakeDamage). The 3DS has no rumble.
+#include "../port/src/rumble.hpp"
+#endif
 #else
 #define PORT_PROF(part)
 #define PORT_PROF_AS(expr)
@@ -63,6 +69,9 @@
 #include "CarAI.hpp"
 #include "winmain.hpp"
 #include "ped_graphic_type.hpp"
+#if defined(GTA2_PORT)
+#include "../port/src/net_hooks.hpp" // the network game's hooks (port/docs/netcode.md)
+#endif
 
 // Modes of ChangePedStatesByMode: the ped_state_1/ped_state_2 pair each one sets
 namespace ped_states_mode
@@ -1187,6 +1196,15 @@ void Ped::SpawnCharInZone(gmp_map_zone* pZone)
     u8 x_steps_left = 1;
     u8 y_steps_left = 1;
 
+#if defined(GTA2_PORT)
+    // Port: a network game's player starts on a block of the zone no other player stands on.
+    s32 port_x, port_y;
+    if (gPortSpawnBlock && gPortSpawnBlock(this, pZone, &port_x, &port_y, &found_z))
+    {
+        AllocCharB4(Fix16(port_x) + kFpHalf_67853C, Fix16(port_y) + kFpHalf_67853C, found_z + 1);
+        return;
+    }
+#endif
     while (true)
     {
         if (gMap_0x370->FindHighestBlockForCoord(x, y, &found_z))
@@ -1252,6 +1270,14 @@ void Ped::SpawnCharInZone(gmp_map_zone* pZone)
 MATCH_FUNC(0x45c310)
 void Ped::PoolDeallocate()
 {
+#if defined(GTA2_PORT)
+    // Port: a ped despawned while knocked down takes its body object along; else each one leaks an Object_3C (385)
+    if (mpObj2C && mpObj2C->mSprite && mpObj2C->mModel == objects::ped_pushed_110)
+    {
+        mpObj2C->RequestRemoval();
+    }
+    mpObj2C = NULL;
+#endif
     if (mGameObject)
     {
         gChar_B4_Pool->DeAllocate(mGameObject);
@@ -1295,7 +1321,14 @@ void Ped::ResetForPlayerRespawn()
 
     PutOutFire();
     const u8 remap = this->mRemap;
+#if defined(GTA2_PORT)
+    const u8 pedRefIdx = this->mPedRefIdx;
+#endif
     Reset();
+#if defined(GTA2_PORT)
+    // Port: the same ped keeps its PedRefTable slot; else each respawn leaks one, and with all 254 taken bullets hit nobody
+    this->mPedRefIdx = pedRefIdx;
+#endif
 
     this->mRemap = remap;
     this->mGameObject = pChar;
@@ -1413,7 +1446,18 @@ void Ped::SpawnDriverRunAway(Car* pCar, Ped* pCarThief)
         default:
             if (pCar->GetDoorCount())
             {
+#if defined(GTA2_PORT)
+                // Its draw is the car's (port/src/rand/owner.hpp): a shot that hits the car on one end only, often an
+                // unkeyed bullet, then leaves the game's stream alone
+                PortRand::Scope owner(pCar);
+#endif
                 Ped* pPed = gPedManager->SpawnRunAwayGuy();
+#if defined(GTA2_PORT)
+                if (!pPed)
+                {
+                    return; // a full ped pool: the car keeps its dummy driver
+                }
+#endif
                 pPed->set_occupation(ped_ocupation_enum::scared_driver_50);
                 pCar->mDriver = pPed;
                 pPed->mCar = pCar;
@@ -1466,6 +1510,14 @@ void Ped::EnterCarAsPassenger(Car* pCar)
 MATCH_FUNC(0x45c830)
 bool Ped::AllocCharB4(Fix16 xpos, Fix16 ypos, Fix16 zpos)
 {
+#if defined(GTA2_PORT)
+    if (!gSpriteShapePool->mPool.PortRoom(2))
+    {
+        PortPool::Skipped("a char"); // its sprite's shapes (Char::InitSprite)
+        mGameObject = NULL;
+        return false;
+    }
+#endif
     Char* pChar = gChar_B4_Pool->mPool.Allocate();
 
     mGameObject = pChar;
@@ -1545,6 +1597,7 @@ Ang16 Ped::ComputeAimAngle()
     if (PedTypeIs(ped_type::player_2))
     {
 #if defined(GTA2_PORT)
+        // Port: TWIN STICK, the machine guns fire where the player faces, without the original's lock on a nearby ped.
         if (PortTwinStick::FreeAim(this))
         {
             mTargetFacingAngle = mFacingAngle;
@@ -1671,8 +1724,19 @@ void Ped::HandleClosePedInteraction()
 MATCH_FUNC(0x45ce50)
 void Ped::TakeDamage(s16 damage)
 {
+#if defined(GTA2_PORT)
+    // Port: a network client's players lose health by the server's snapshots only
+    if (gPortProtectsPlayers && mPlayer)
+    {
+        return;
+    }
+#endif
     if (mInvulnerability <= 0)
     {
+#if defined(GTA2_PORT) && !defined(__3DS__)
+        // Port: VIBRATION, the pad shakes as the player loses health on foot.
+        PortRumble::Hit(this, damage);
+#endif
         mHealth -= damage;
         if (mHealth <= 0)
         {
@@ -1702,7 +1766,7 @@ void Ped::HandlePedCrossingTrigger(const Object* pObj)
     }
 }
 
-Fix16 __stdcall MaxAbsDistance_4614E0(Fix16& x1, Fix16& y1, const Fix16& x2, const Fix16& y2);
+Fix16 __stdcall MaxAbsDistance_4614E0(Fix16& x1, Fix16& y1, PORT_CONST Fix16& x2, PORT_CONST Fix16& y2);
 
 // 10.5 inlines this into HandlePedHitByObject (the first call there; the second one
 // calls 0x465D00) and into IsThreatToSearchingPed (search mode 1), so it has to be defined
@@ -2039,6 +2103,14 @@ bool Ped::HandlePedHitByObject(Object* pObj)
 
     Ang16 angle;
     Ped* pBlamedPed = NULL;
+
+#if defined(GTA2_PORT)
+    // Port: a char hit as its ped got into a car (the ped's char already gone) crashed below; a ped in a car isn't hit
+    if (!mGameObject)
+    {
+        return false;
+    }
+#endif
 
     if ((mPedState1 == ped_state_1::immobilized_8 ||
          mPedState1 == ped_state_1::dead_9 && pObj->mModel != objects::water_hitting_198) &&
@@ -2615,6 +2687,13 @@ static inline PedFlags32 ClearActive(PedFlags32 bf)
 MATCH_FUNC(0x45eb60)
 void Ped::Deallocate()
 {
+#if defined(GTA2_PORT)
+    // Port: a network client's peds of the server go by the snapshots only (port/net/engine/replica.cpp)
+    if (gPortPedMayGo && !gPortPedMayGo(this))
+    {
+        return;
+    }
+#endif
     switch (mOccupation)
     {
         case ped_ocupation_enum::mugger:
@@ -3679,6 +3758,11 @@ void Ped::UpdateFacingAngle()
             if (this->mPedState2 == ped_state_2::attacking_standing_11)
             {
                 this->mTargetFacingAngle = Fix16::atan2_fixed(this->mMoveTargetY - this->mCam.y, this->mMoveTargetX - this->mCam.x);
+#if defined(GTA2_PORT)
+                // Port: TWIN STICK lets the player strafe sideways while he shoots, and bullets aimed where he is then
+                // miss him nearly always; the shooters lead him part of the way (port/src/twin_stick.cpp).
+                PortTwinStick::LeadAim(this);
+#endif
             }
             break;
         }
@@ -4424,7 +4508,11 @@ bool Ped::PoolUpdate()
                 Ped::UpdateAI();
                 gLastProcessedPed = this;
                 Ped::ManageWeapon();
+#if defined(GTA2_PORT)
+                if (mWantedPoints && !gPortKeepWantedPoints)
+#else
                 if (mWantedPoints)
+#endif
                 {
                     if (bSkip_police || mOccupation == ped_ocupation_enum::empty)
                     {
@@ -5911,7 +5999,7 @@ bool Ped::IsInvisibleOnFoot_466B70() const
 // Returns Fix16 by value (hidden out pointer, ret $0x14). Max of the two Abs written out with
 // the y abs first: Fix16::Max takes references and spills both to the stack.
 MATCH_FUNC(0x4614e0)
-Fix16 __stdcall MaxAbsDistance_4614E0(Fix16& x1, Fix16& y1, const Fix16& x2, const Fix16& y2)
+Fix16 __stdcall MaxAbsDistance_4614E0(Fix16& x1, Fix16& y1, PORT_CONST Fix16& x2, PORT_CONST Fix16& y2)
 {
     Fix16 diff_x = x2 - x1;
     Fix16 diff_y = y2 - y1;
@@ -6566,6 +6654,14 @@ Ped* Ped::FindBestTargetPed(s32 max_x_check)
 
     if (!pNear)
     {
+#if defined(GTA2_PORT)
+        // Port: a player locks only on a ped in front; the original also took the nearest shooter within 4 blocks,
+        // even behind him (port/docs/netcode.md, "Open": removing this block restores it).
+        if (is_player())
+        {
+            return NULL;
+        }
+#endif
         Ped* pClosest;
         if (mPedGroup)
         {
@@ -6920,7 +7016,12 @@ void Ped::UpdateMovementTowardsTarget(Fix16 distance, u8 type)
             sPedUsedPathThisTick = 1;
             Ped::ChangeNextPedState1(ped_state_1::findind_path_2);
             Ped::ChangeNextPedState2(ped_state_2::ped2_walking_0);
+#if defined(GTA2_PORT)
+            // A full PedListNode pool: not queued yet, the ped waits and tries again
+            if (!mBf21C.bInPathList && PortPool::RoomOrSkip(gChar_8_Pool->mPool.PortRoom(), "a path queue entry"))
+#else
             if (!mBf21C.bInPathList)
+#endif
             {
                 gPathFinder->mPedList.AddPedToBackIfMissing(this);
                 mBf21C.bInPathList = true;
@@ -8828,7 +8929,12 @@ void Ped::FireAtPlayer()
         return;
     }
 
+#if defined(GTA2_PORT)
+    // Port: the tank aims at the nearest wanted player, in a network game not always the server's first slot
+    Ped* pPlayerPed = gGame_0x40->PortNearestPlayerPed(mCar->GetX(), mCar->GetY(), true);
+#else
     Ped* pPlayerPed = gGame_0x40->mLocalPlayer->mPlayerPed;
+#endif
     if (!pPlayerPed->IsInvisibleOnFoot_433DA0())
     {
         Sprite* pCannonSprite = mCar->mAttachments.GetSpriteForModel(objects::tank_cannon_148)->mpSprite;
@@ -9860,7 +9966,12 @@ void Ped::ExitCarStateMachine()
 
         if (!this->mEnterCarAsPassenger)
         {
+#if defined(GTA2_PORT)
+            // Port: a network client's car can have no driver left while its ped still drives it (ClearDriver reads it)
+            if (this->mObjective != objectives_enum::leave_car_and_stop_33 && mTargetToEnter->mDriver)
+#else
             if (this->mObjective != objectives_enum::leave_car_and_stop_33)
+#endif
             {
                 mTargetToEnter->ClearDriver();
             }
@@ -10906,6 +11017,12 @@ void Ped::RecruitNearbyPeds(s32 desiredCount, Fix16 searchRadius)
 MATCH_FUNC(0x46e200)
 void Ped::SpawnPedGroupFollowers(u8 total)
 {
+#if defined(GTA2_PORT)
+    if (total && !PortRoomForPeds(total, true, "a ped's followers"))
+    {
+        total = 0; // a full ped pool: the leader alone
+    }
+#endif
     PedGroup* pGroup = PedGroup::New();
     pGroup->add_ped_leader(this);
     u8 current = 0;
@@ -11237,6 +11354,13 @@ void Ped::ManageWeapon()
             mAimAngle = mGameObject->mSpritePtr->mRotation;
         }
     }
+#if defined(GTA2_PORT)
+    // Port: a network client's guess of another player's held fire shows its pose only (port/net/engine/players.cpp)
+    if (gPortPedMayFire && !gPortPedMayFire(this))
+    {
+        return;
+    }
+#endif
     if (mBf21C.bAttacking == true)
     {
         if (pWeapon)
@@ -11364,6 +11488,12 @@ void Ped::ForceWeapon(s32 weapon_kind)
     {
         Weapon* pWeapon = gWeapon_8->allocate_ped_weapon(weapon_kind, this, 99u);
         this->mSelectedWeapon = pWeapon;
+#if defined(GTA2_PORT)
+        if (!pWeapon)
+        {
+            return; // a full weapon pool: unarmed
+        }
+#endif
         pWeapon->SetTargetHit(1);
         if (mSelectedWeapon->IsExplosiveWeapon())
         {
@@ -11378,6 +11508,12 @@ void Ped::GiveWeapon(s32 weapon_kind)
     RemoveSecondaryWeapon();
     Weapon* pWeapon = gWeapon_8->allocate_ped_weapon(weapon_kind, this, 99u);
     this->mpWeapon = pWeapon;
+#if defined(GTA2_PORT)
+    if (!pWeapon)
+    {
+        return; // a full weapon pool
+    }
+#endif
     pWeapon->SetTargetHit(1);
 }
 
@@ -11510,7 +11646,14 @@ void Ped::UpdateStatsForKiller()
                     pGroup = this->mPedKiller->mPedGroup;
                     if (pGroup)
                     {
+#if defined(GTA2_PORT)
+                        // Port: in a network game the group's own player (its leader), not the server's first slot
+                        Ped* pLocalPed = !bStartNetworkGame ? gGame_0x40->mLocalPlayer->mPlayerPed
+                                         : pGroup->mPedLeader && pGroup->mPedLeader->mPlayer ? pGroup->mPedLeader
+                                                                                             : NULL;
+#else
                         Ped* pLocalPed = gGame_0x40->mLocalPlayer->mPlayerPed;
+#endif
                         if (pLocalPed)
                         {
                             if (pGroup == pLocalPed->mPedGroup)
@@ -11536,6 +11679,13 @@ void Ped::UpdateStatsForKiller()
 MATCH_FUNC(0x46f9d0)
 void Ped::Kill()
 {
+#if defined(GTA2_PORT)
+    // Port: a network client's peds on foot die by the server's death only (port/net/engine/players.cpp)
+    if (gPortPedMayDie && !gPortPedMayDie(this))
+    {
+        return;
+    }
+#endif
     if (mBf21C.bOnFire)
     {
         if (mGameObject)

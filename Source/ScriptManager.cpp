@@ -20,6 +20,11 @@
 #include "PedGroup.hpp"
 #include "ped_death_cause.hpp"
 #include "PublicTransport.hpp"
+#if defined(GTA2_PORT)
+// Port: the saves, written whole and checked, and none while a replay plays.
+#include "../port/src/saves.hpp"
+#include "../port/src/cd_scripts.hpp"
+#endif
 
 DEFINE_GLOBAL(ScriptManager*, gScriptManager, 0x6F8060);
 DEFINE_GLOBAL(SaveData, gGameSave, 0x6F78C8);
@@ -255,7 +260,12 @@ char_type ScriptManager::AddCranePowerupTrigger(s16 idx)
     SCR_POINTER* pGenerator = static_cast<SCR_POINTER*>(GetBasePointer(pCmd->mGenerator));
     return gCarThreadTriggers_214->AddThreadTrigger(car_thread_trigger_type::any_car_1,
                                        car_thread_trigger_action::set_generator_car_type_3,
+#if defined(GTA2_PORT_64BIT)
+                                       // Port: 64-bit, mGenerator is a PtrSlot32 handle, read as its pointer.
+                                       reinterpret_cast<SCR_THREAD*>(static_cast<Generator*>(pGenerator->mGenerator)),
+#else
                                        reinterpret_cast<SCR_THREAD*>(pGenerator->mGenerator),
+#endif
                                        Fix16(pCmd->mPos.mX) + kFpHalf_6F75F0,
                                        Fix16(pCmd->mPos.mY) + kFpHalf_6F75F0,
                                        Fix16(pCmd->mPos.mZ),
@@ -344,6 +354,17 @@ void ScriptManager::SaveGame(const char_type* pFileName)
         pFileName = gTmpBuffer;
     }
 
+#if defined(GTA2_PORT)
+    // Port: no save while the attract demo or a replay plays; the name kept for PortSaves::Write, as pFileName can
+    // be the shared gTmpBuffer.
+    if (PortSaves::Replaying())
+    {
+        return;
+    }
+    char_type saveName[256];
+    snprintf(saveName, sizeof(saveName), "%s", pFileName);
+#endif
+
     ScriptManager::SaveScriptCounters();
 
     gGame_0x40->mLocalPlayer->CopyPlayerDataToSave(&gGameSave.mPlayerAndWorldStats);
@@ -356,7 +377,7 @@ void ScriptManager::SaveGame(const char_type* pFileName)
 
     gGameSave.mObjectData.mSecretTokensCollected = gGameSession.get_secret_tokens_collected();
 
-    u16** pColData;
+    gmp_column_word* pColData;
     u32 colBytes;
     gmp_block_info* pBlockInfo;
     u32 blockInfoBytes;
@@ -365,7 +386,19 @@ void ScriptManager::SaveGame(const char_type* pFileName)
     gMap_0x370->GetModifiedMapData(&pColData, &colBytes, &pBlockInfo, &blockInfoBytes, &pMapSub, &mapSubBytes);
 
     ScriptManager::SaveMapInfo();
-
+#if defined(GTA2_PORT)
+    // Port: the save written whole to a temporary file then moved over it, so a crash or a full disk keeps the
+    // previous one; FillSave adds the autosave's exact position, power-ups and car.
+    PortSaves::FillSave(&gGameSave);
+    const PortSaves::Part parts[] = {{&gGameSave, sizeof(SaveData)},
+                                     {&colBytes, sizeof(colBytes)},
+                                     {pColData, colBytes},
+                                     {&blockInfoBytes, sizeof(blockInfoBytes)},
+                                     {pBlockInfo, blockInfoBytes},
+                                     {&mapSubBytes, sizeof(mapSubBytes)},
+                                     {pMapSub, static_cast<u32>(mapSubBytes)}};
+    PortSaves::Write(saveName, parts, GTA2_COUNTOF_S(parts));
+#else
     {
         size_t writeLen = sizeof(SaveData);
         File::WriteBufferToFile(pFileName, &gGameSave, &writeLen);
@@ -397,6 +430,7 @@ void ScriptManager::SaveGame(const char_type* pFileName)
             File::AppendBufferToFile(pFileName, pMapSub, reinterpret_cast<u32*>(&mapSubBytes));
         }
     }
+#endif
 }
 
 MATCH_FUNC(0x511f80)
@@ -405,7 +439,7 @@ void ScriptManager::LoadSave(const char_type* pFileName)
     size_t mapSubLen;
     size_t blockInfoLen;
     size_t colDataLen;
-    u16** pColData;
+    gmp_column_word* pColData;
     gmp_block_info* pBlockInfo;
     DmapInfoList* pMapSub;
 
@@ -553,7 +587,15 @@ void ScriptManager::GetScrFileName()
         {
             if (pSlashPos[lenAfterSlash] == '.')
             {
+#if defined(GTA2_PORT)
+                // Port: bounded by mBasePointers (the name comes from the network); the original's longest names
+                // ("Industrial-6P") already reach the unused bytes before it.
+                const u32 room = reinterpret_cast<char_type*>(mBasePointers) - mScrFileName;
+                memset(mScrFileName, 0, room);
+                memcpy(mScrFileName, pSlashPos, lenAfterSlash < room - 1 ? lenAfterSlash : room - 1);
+#else
                 strncpy(mScrFileName, pSlashPos, lenAfterSlash);
+#endif
                 return;
             }
             lenAfterSlash--;
@@ -579,6 +621,10 @@ void ScriptManager::Load(const char_type* pScrName)
         len = 5118;
         File::Global_ReadRemainder(mStrings, &len);
         File::Global_Close();
+#if defined(GTA2_PORT)
+        // Port: the 1999 CD's Residential scripts play as the freeware's, so a CD player can join a freeware server
+        CdScripts::Fix(mFullScrFileName, mScriptData);
+#endif
         LoadStringTbl(tableSize);
         GetScrFileName();
         LoadSubScripts();

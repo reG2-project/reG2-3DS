@@ -24,12 +24,32 @@ bool sHasGameOptions;
 unsigned sTestFrame;
 bool sGameFlip;
 
-// Scroll Lock toggles faithful rendering and the gta2gl.ini options.
+// The start-up steps the log shows: the first frame, of the frontend, of a game.
+void LogFirstFrames()
+{
+    static bool sPresented, sFrontend, sGame;
+    if (!sPresented)
+    {
+        sPresented = true;
+        SDL_Log("First frame presented");
+    }
+    if (!sFrontend && port_FrontendActive())
+    {
+        sFrontend = true;
+        SDL_Log("First frontend frame presented");
+    }
+    if (!sGame && port_GameRunning())
+    {
+        sGame = true;
+        SDL_Log("First game frame presented");
+    }
+}
+
+// With the game's debug keys, Scroll Lock toggles faithful rendering and the gta2gl.ini options, unsaved.
 void PollToggleKey(VidSystem* pSys)
 {
     static bool sWasDown;
-    static const bool sDisabled = getenv("GTA2GL_NO_TOGGLE_KEY") != NULL;
-    if (sDisabled)
+    if (!port_DebugKeys())
     {
         return;
     }
@@ -87,12 +107,33 @@ void port_SetGameFlip(bool gameFlip)
 
 unsigned long long port_NowNs()
 {
-    return port_GameTicksNs();
+    return (unsigned long long)(port_GameTicksNs() * port_ClockSpeed());
 }
 
 void port_DelayNs(unsigned long long ns)
 {
-    SDL_DelayPrecise(ns);
+    SDL_DelayPrecise((Uint64)(ns / port_ClockSpeed()));
+}
+
+// The refresh period the swap waits for; 0 without vsync or when the screen does not say.
+unsigned long long port_SwapRefreshNs()
+{
+    SDL_Window* pWindow = port_MainSDLWindow();
+    int interval = 0;
+    if (!sVidSystem || !pWindow || !SDL_GL_GetSwapInterval(&interval) || !interval)
+    {
+        return 0;
+    }
+    const SDL_DisplayMode* pMode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(pWindow));
+    return pMode && pMode->refresh_rate > 0.0f ? static_cast<unsigned long long>(1e9 / pMode->refresh_rate + 0.5) : 0;
+}
+
+void port_PresentAgain()
+{
+    if (sVidSystem)
+    {
+        sVidSystem->Represent();
+    }
 }
 
 void port_FrameSize(int* pW, int* pH)
@@ -102,6 +143,45 @@ void port_FrameSize(int* pW, int* pH)
         *pW = sVidSystem->Renderer().LogicalWidth();
         *pH = sVidSystem->Renderer().LogicalHeight();
     }
+}
+
+// The window's pixels per pixel of the frame the game draws.
+float port_PixelScale()
+{
+    const int height = sVidSystem ? sVidSystem->Renderer().LogicalHeight() : 0;
+    return height > 0 ? static_cast<float>(sVidSystem->Renderer().TargetHeight()) / height : 1.0f;
+}
+
+// The frontend's frame, 480 lines high: as wide as the window's shape for a page drawn across the whole window
+// (port/src/welcome.cpp), else its own 640. The new width.
+int port_SetFrameWidth(bool wide)
+{
+    int w = 640;
+    int windowW = 0;
+    int windowH = 0;
+    SDL_Window* pWindow = port_MainSDLWindow();
+    if (wide && pWindow && SDL_GetWindowSizeInPixels(pWindow, &windowW, &windowH) && windowH > 0)
+    {
+        w = windowW * 480 / windowH > 640 ? (windowW * 480 / windowH) & ~1 : 640;
+    }
+    if (sVidSystem && sVidSystem->Renderer().LogicalWidth() != w)
+    {
+        sVidSystem->Renderer().SetLogicalSize(w, 480);
+    }
+    return w;
+}
+
+void port_ShowMovieFrame(const unsigned char* pRgba, int width, int height)
+{
+    if (!sVidSystem)
+    {
+        return;
+    }
+    sTestFrame++;
+    sVidSystem->SetTestFrame(sTestFrame);
+    sVidSystem->ShowImage(pRgba, width, height);
+    LogFirstFrames();
+    port_MouseEndFrame(); // a click on a movie is not kept for the menu after it
 }
 
 namespace
@@ -317,6 +397,10 @@ VID_EXPORT SVideo* GTA2_CC Vid_Init_SYS(void* hInstance, u16 flags)
 {
     VidSystem* pSys = new VidSystem();
     pSys->Init(hInstance, flags, sVidFuncs, "gta2gl.ini");
+    if (port_Headless())
+    {
+        pSys->DrawNothing();
+    }
     sVidSystem = pSys;
     if (sHasGameOptions)
     {
@@ -372,11 +456,13 @@ VID_EXPORT s32 GTA2_CC Vid_SetMode(SVideo* pVideo, HWND hWnd, s32 modeId)
     SDL_Window* pWindow = port_GetSDLWindow(hWnd);
     if (!pSys || !pWindow)
     {
+        SDL_Log("Vid_SetMode %d: no %s", modeId, pSys ? "window" : "video system");
         return 1;
     }
     s32 w;
     s32 h;
-    if (modeId == VidSystem::kWindowedModeId)
+    const bool windowed = modeId == VidSystem::kWindowedModeId;
+    if (windowed)
     {
         RECT rc;
         GetClientRect(hWnd, &rc);
@@ -389,33 +475,38 @@ VID_EXPORT s32 GTA2_CC Vid_SetMode(SVideo* pVideo, HWND hWnd, s32 modeId)
         SDisplayMode* pMode = pSys->FindMode(modeId);
         if (!pMode)
         {
+            SDL_Log("Vid_SetMode %d: no such mode", modeId);
             return 1;
         }
         w = pMode->field_8_width;
         h = pMode->field_C_height;
         port_SetFullscreen(hWnd, true);
     }
+    SDL_Log("Vid_SetMode %d: %dx%d %s", modeId, w, h, windowed ? "windowed" : "full screen");
     if (w <= 0 || h <= 0)
     {
+        SDL_Log("Vid_SetMode %d: empty frame", modeId);
         return 1;
     }
     pVideo->field_4C0_hwnd = hWnd;
-    if (!pSys->HasContext())
+    if (!pSys->HasContext() && !port_Headless())
     {
         const char* pError = "";
         IGLContext* pCtx = CreateGLContext(pWindow, &pError);
         if (!pCtx || !pSys->AttachContext(pCtx, &pError))
         {
             SDL_Log("OpenGL ES 3.0 initialisation failed: %s", pError);
-            if (!getenv("GTA2_NO_MESSAGEBOX"))
+            const std::string shown = port_WithLogPath(pError);
+            if (!port_NoMessageBox())
             {
-                SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "OpenGL ES 3.0 initialisation failed", pError, pWindow);
+                SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "OpenGL ES 3.0 initialisation failed", shown.c_str(), pWindow);
             }
             return 1;
         }
         port_ApplyVsync();
     }
     pSys->SetMode(modeId, w, h);
+    SDL_Log("Vid_SetMode %d: done", modeId);
     return 0;
 }
 
@@ -433,6 +524,7 @@ VID_EXPORT void GTA2_CC Vid_FlipBuffers(SVideo* pVideo)
         PollToggleKey(pSys);
         // In game nothing writes the CPU surface (movies play outside games); scanning it is costly on the 3DS.
         pSys->Flip(!port_GameRunning());
+        LogFirstFrames();
     }
     port_MouseEndFrame();
 }

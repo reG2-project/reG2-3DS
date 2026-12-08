@@ -298,7 +298,7 @@ __attribute__((constructor(100))) static void StartUp()
 #endif
 }
 
-bool port_PrepareGameFolder(bool)
+bool port_PrepareGameFolder(bool, bool, const char*)
 {
     if (sHasData)
     {

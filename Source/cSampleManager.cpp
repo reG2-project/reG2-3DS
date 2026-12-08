@@ -2,6 +2,9 @@
 #include "Function.hpp"
 #include "Globals.hpp"
 #include <stdio.h>
+#if defined(GTA2_PORT)
+#include "../port/src/net_hooks.hpp" // gPortServer
+#endif
 
 DEFINE_GLOBAL(cSampleManager, gSampManager, 0x6FFF00);
 
@@ -120,7 +123,7 @@ cSampleManager::cSampleManager()
     mpAudioBuffer1 = NULL;
     mpAudioBuffer2 = NULL;
 
-    for (s32 k = 0; k < 16; k++)
+    for (s32 k = 0; k < SOUND_CHANNELS; k++)
     {
         mhSamples[k] = NULL;
     }
@@ -130,7 +133,7 @@ cSampleManager::cSampleManager()
         mhStreams[j] = NULL;
     }
 
-    for (s32 m = 0; m < 16; m++)
+    for (s32 m = 0; m < SOUND_CHANNELS; m++)
     {
         m3dSample[m] = NULL;
     }
@@ -148,7 +151,7 @@ cSampleManager::cSampleManager()
     }
 
     mhDriver = NULL;
-    mCountSamples = 16;
+    mCountSamples = SOUND_CHANNELS;
     mBytesPerSample = 2;
     m3dSampCount = 0;
     m3dProviderIdx = -1;
@@ -168,6 +171,13 @@ cSampleManager::cSampleManager()
     mbMusicFound = false;
 
     u32 driveLetter = 'C';
+#if defined(GTA2_PORT)
+    // Port: no music on a dedicated server, nor a look for it
+    if (gPortServer)
+    {
+        driveLetter = 'Z' + 1;
+    }
+#endif
     while (driveLetter <= 'Z')
     {
         char_type driveStr[2];
@@ -238,7 +248,7 @@ bool cSampleManager::SoundInit(s32* not_used)
 
     Enum3DProviders();
 
-    mCountSamples = 16;
+    mCountSamples = SOUND_CHANNELS;
     AllocSamples(1);
 
     if (mhDriver)
@@ -343,9 +353,9 @@ bool cSampleManager::Init3DProvider(u8* pMaxSamples)
             m3dSampCount = 0;
             AIL_3D_provider_attribute(m3dProvider, "Maximum supported samples", pMaxSamples);
 
-            if (*pMaxSamples > 16u)
+            if (*pMaxSamples > static_cast<u32>(SOUND_CHANNELS))
             {
-                *pMaxSamples = 16;
+                *pMaxSamples = SOUND_CHANNELS;
             }
 
             if (*pMaxSamples < 8u)
@@ -387,7 +397,7 @@ void cSampleManager::Reset3DSamples()
 
     Close3DProvider();
 
-    mCountSamples = 16;
+    mCountSamples = SOUND_CHANNELS;
     m3dSampCount = 0;
     m3dProviderIdx = -1;
     mbEaxSupported = 0;
@@ -762,6 +772,11 @@ bool cSampleManager::Open3DProvider(s32 provider_idx)
         m3dProvider = mH3dProvider[provider_idx];
         // The attribute is read into the same local: a second local doesn't match
         AIL_3D_provider_attribute(m3dProvider, "EAX environment selection", &result);
+#if defined(GTA2_PORT_64BIT)
+        // Port: 64-bit, Miles writes 32 bits into the long M3DRESULT, sign-extended so that -1 (no EAX reverb) still
+        // turns EAX off.
+        result = static_cast<s32>(result);
+#endif
         if (result != -1)
         {
             mbEaxSupported = 1;
@@ -780,6 +795,8 @@ void cSampleManager::Close3DProvider()
         AIL_close_3D_provider(m3dProvider);
         m3dProvider = 0;
 #if !defined(GTA2_PORT_SDL)
+        // Port: SDL builds skip this wait for the DirectSound3D drivers of the day; the SDL device and OpenAL stay
+        // open, so 3D sound switches at once.
         Sleep(1500u);
 #endif
     }
@@ -1128,12 +1145,21 @@ bool cSampleManager::LoadWavSdtData(const char_type* pRawOrSdtName)
     char_type sdtName[80];
 
     mbLoaded = false;
+#if defined(GTA2_PORT)
+    // Port: bounded, as the style's name comes from the network; one too long opens nothing.
+    if (snprintf(rawName, sizeof(rawName), "data\\audio\\%s.RAW", pRawOrSdtName) >= (s32)sizeof(rawName))
+    {
+        return false;
+    }
+    snprintf(sdtName, sizeof(sdtName), "data\\audio\\%s.SDT", pRawOrSdtName);
+#else
     strcpy(rawName, "data\\audio\\");
     strcat(rawName, pRawOrSdtName);
     strcat(rawName, ".RAW");
     strcpy(sdtName, "data\\audio\\");
     strcat(sdtName, pRawOrSdtName);
     strcat(sdtName, ".SDT");
+#endif
     FILE* hRawFile = fopen(rawName, "rb");
     if (!hRawFile)
     {

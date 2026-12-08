@@ -1,4 +1,5 @@
 #include "vid_system.hpp"
+#include "present_log.hpp"
 #include "gl_context.hpp"
 #include <algorithm>
 #include <chrono>
@@ -140,7 +141,7 @@ s32 VidSystem::CheckMode(s32 width, s32 height, s32 bpp)
         }
     }
     // Any size the frame is scaled from: the port picks the game resolution from the screen's shape.
-    if (width < 320 || height < 240 || width > 4096 || height > 4096 || mModes.size() >= kMaxModes)
+    if (width < 320 || height < 240 || width > 8192 || height > 8192 || mModes.size() >= kMaxModes)
     {
         return 0;
     }
@@ -228,6 +229,28 @@ bool VidSystem::AttachContext(IGLContext* pContext, const char** ppError)
         return false;
     }
     mRenderer.SetOptions(mOptions.Effective());
+    return true;
+}
+
+bool VidSystem::RecoverContext()
+{
+    if (!mContext)
+    {
+        return false;
+    }
+    // The lost context's objects are gone with it: deleted with no context current, their names cannot hit the new one's.
+    mContext->AdoptCurrent();
+    mContext->ReleaseCurrent();
+    mRenderer.Shutdown();
+    mContext->MakeCurrent();
+    const char* error = "";
+    if (!mRenderer.Init(LoadGL, &error))
+    {
+        fprintf(stderr, "reg2: the renderer could not be made again on a new OpenGL context: %s\n", error);
+        return false;
+    }
+    mRenderer.SetOptions(mOptions.Effective());
+    mRenderer.RestoreTextures();
     return true;
 }
 
@@ -357,6 +380,42 @@ void VidSystem::Flip(bool scanSurface)
             mStatsVerts = mRenderer.GetVertexCount();
         }
     }
+}
+
+void VidSystem::ShowImage(const u8* pRgba, s32 width, s32 height)
+{
+    if (!mContext)
+    {
+        return;
+    }
+    mFrame++;
+    int w = 0, h = 0;
+    mContext->GetDrawableSize(&w, &h);
+    mRenderer.PresentImage(pRgba, width, height, w, h);
+    const u32 captureFrame = mCaptureFlips ? mFrame : mTestFrame;
+    if (captureFrame != mCapturedFrame && mCapture.WantFrame(captureFrame))
+    {
+        mCapturedFrame = captureFrame;
+        std::vector<u8> rgba;
+        mRenderer.ReadPresented(rgba, w, h);
+        FrameCapture::WriteBmp(mCapture.PathFor(captureFrame), &rgba[0], w, h, false);
+    }
+    mContext->SwapBuffers();
+    mRenderer.ThrottleFrames();
+}
+
+void VidSystem::Represent()
+{
+    if (!mContext)
+    {
+        return;
+    }
+    int w = 0, h = 0;
+    mContext->GetDrawableSize(&w, &h);
+    PresentLog::Repeat();
+    mRenderer.Present(w, h);
+    mContext->SwapBuffers();
+    mRenderer.ThrottleFrames();
 }
 
 void VidSystem::Clear(u8 r, u8 g, u8 b, s32 left, s32 top, s32 right, s32 bottom)

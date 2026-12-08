@@ -644,8 +644,8 @@ circle pad gives about 0.96 at the end of its travel, diagonals too (Azahar: 154
 driver takes as full, 109 on each axis on a diagonal), so a run is reached a little past half way (not in CLASSIC D-PAD, where the d-pad runs). In MODERN and
 CLASSIC only the circle pad moves, so that the d-pad keeps the specials; L on foot in CLASSIC D-PAD gives the
 next weapon without leaving the d-pad or R. The original's SPECIAL 1 with left or right still turns a roof gun. In the menus A
-or START selects and B or SELECT goes back; the hints name the buttons as the console prints them
-(`PortPlatform::PadButtonName`).
+or START selects and B or SELECT goes back; the hints show the console's buttons (`port/resources/prompts_3ds.png`,
+made by `prompts_3ds_atlas.py` from the PC's pictures), 16 pixels high on the top screen.
 
 The settings menu leaves out what the 3DS lacks (`PortPlatform::Has` in `port/src/platform.hpp`, answered
 in `platform_3ds.cpp`): the window, display modes and vsync, frame limits above 60, BRIGHTNESS (the
@@ -663,6 +663,9 @@ in the uploads of its 183 by 19 texture, 4 a second. With the console's 3.5 to 6
 AIM CAMERA is there on the New 3DS only, told apart at run time (`APT_CheckNew3DS`), with its C-stick, and so is
 FRAME LIMIT: 30 ORIGINAL or 60, as the frame loop paces on the refresh (see New 3DS (Azahar)); an Old 3DS
 keeps 30 whatever the registry's `port_max_fps`.
+On the first start (no `gta2_registry.ini`), LANGUAGE is the console's (`ChooseLanguage` in
+`port/compat/src/registry.cpp`: SDL's 3DS locale reads `CFGU_GetSystemLanguage`) if its `data/?.gxt` is there
+(English, French, German, Italian or Spanish), else English. Azahar, system language Spanish: `language = sz:s`.
 
 ## HOME, sleep and exit
 

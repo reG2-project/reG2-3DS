@@ -21,7 +21,7 @@ list(GET gcc_dirs 0 cxx_inc)
 # devkitARM's ABI (3DS.cmake): ARM11 MPCore, VFPv2, hard float, software thread pointer.
 set(arch "--target=armv6k-none-eabihf -mcpu=mpcore -mfpu=vfpv2 -mfloat-abi=hard -mtp=soft")
 set(inc "--sysroot=${DEVKITARM}/arm-none-eabi -nostdinc++ -isystem ${cxx_inc} -isystem ${cxx_inc}/arm-none-eabi/armv6k/fpu -isystem ${CTR_ROOT}/include")
-set(CMAKE_C_FLAGS_INIT "${arch} -isystem ${CTR_ROOT}/include -D__3DS__ -ffunction-sections -flto")
+set(CMAKE_C_FLAGS_INIT "${arch} --sysroot=${DEVKITARM}/arm-none-eabi -isystem ${CTR_ROOT}/include -D__3DS__ -ffunction-sections -flto")
 set(CMAKE_CXX_FLAGS_INIT "${arch} ${inc} -D__3DS__ -ffunction-sections -flto")
 
 # Link time optimisation: the objects are LLVM bitcode, which devkitARM's ld compiles through clang's linker

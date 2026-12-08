@@ -1,7 +1,8 @@
 // The registry as a text file in the game folder (gta2_registry.ini, or GTA2_REGISTRY), one [key] section per key:
-//   name = dword:<hex> | sz:<text> | hex:<bytes>
+//   name = dword:<hex> | sz:<text> | hex:<bytes>   (read with or without the spaces around '=')
 // Keys and value names ignore case, as in the Windows registry.
 #include <windows.h>
+#include <SDL3/SDL.h>
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,6 +41,7 @@ std::map<std::string, Key>& Keys() // lower case path -> key
     return sKeys;
 }
 bool sLoaded;
+unsigned sGeneration; // port_RegistryGeneration
 
 std::string Lower(const std::string& s)
 {
@@ -136,20 +138,83 @@ Key& GetKey(const std::string& path)
 
 void SetValue(Key& k, const std::string& name, DWORD type, const void* data, size_t size)
 {
+    sGeneration++;
     Value v;
     v.mType = type;
     v.mData.assign(static_cast<const BYTE*>(data), static_cast<const BYTE*>(data) + size);
     k.mValues[Lower(name)] = std::make_pair(name, v);
 }
 
-// What GTA2's installer writes and the game does not create itself. Movies are off: the Bink
-// library is a stub.
-void SetDefaults()
+// What GTA2's installer writes and the game does not create itself, also in a file another program made. True if it
+// changed the settings.
+bool SetDefaults()
 {
+    Key& freeloader = GetKey("HKLM\\Software\\freeloader.com\\GTA2");
+    if (freeloader.mValues.count("cityinstalled"))
+    {
+        return false;
+    }
     DWORD cities = 3;
-    SetValue(GetKey("HKLM\\Software\\freeloader.com\\GTA2"), "CityInstalled", REG_DWORD, &cities, 4);
-    DWORD noMovie = 0;
-    SetValue(GetKey("HKLM\\SOFTWARE\\DMA Design Ltd\\GTA2\\Screen"), "do_play_movie", REG_DWORD, &noMovie, 4);
+    SetValue(freeloader, "CityInstalled", REG_DWORD, &cities, 4);
+    return true;
+}
+
+// The intro on, once per profile (port_movie_default), as soon as the game has it; do_play_movie = 0
+// set afterwards stays. True if it changed the settings.
+bool EnableMovieOnce()
+{
+    Key& screen = GetKey("HKLM\\SOFTWARE\\DMA Design Ltd\\GTA2\\Screen");
+    if (screen.mValues.count("port_movie_default") || GetFileAttributesA("data\\Movie\\intro.bik") == INVALID_FILE_ATTRIBUTES)
+    {
+        return false;
+    }
+    DWORD on = 1;
+    SetValue(screen, "do_play_movie", REG_DWORD, &on, 4);
+    SetValue(screen, "port_movie_default", REG_DWORD, &on, 4);
+    return true;
+}
+
+// Unless the stored language has its data\<code>.gxt: the system's first one there, else English, else
+// the first there. True if it changed the settings.
+bool ChooseLanguage()
+{
+    Key& option = GetKey("HKLM\\SOFTWARE\\DMA Design Ltd\\GTA2\\Option");
+    const auto installed = [](char code)
+    {
+        char path[] = "data\\?.gxt";
+        path[5] = code;
+        return code && strchr("efgisjr", code) && GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+    };
+    auto it = option.mValues.find("language");
+    if (it != option.mValues.end() && !it->second.second.mData.empty() && installed(it->second.second.mData[0]))
+    {
+        return false;
+    }
+    std::string order;
+    if (SDL_Locale** ppLocales = SDL_GetPreferredLocales(NULL))
+    {
+        for (int i = 0; ppLocales[i]; i++)
+        {
+            for (const char* pCode : {"ene", "frf", "deg", "iti", "ess"})
+            {
+                if (strncmp(ppLocales[i]->language, pCode, 2) == 0)
+                {
+                    order += pCode[2];
+                }
+            }
+        }
+        SDL_free(ppLocales);
+    }
+    for (const char code : order + "efgis")
+    {
+        if (installed(code))
+        {
+            const char value[2] = {code, 0};
+            SetValue(option, "language", REG_SZ, value, sizeof(value));
+            return true;
+        }
+    }
+    return false;
 }
 
 void Load()
@@ -163,6 +228,8 @@ void Load()
     if (!f)
     {
         SetDefaults();
+        EnableMovieOnce();
+        ChooseLanguage();
         Save();
         return;
     }
@@ -181,14 +248,18 @@ void Load()
             pKey = &GetKey(line + 1);
             continue;
         }
-        char* eq = strstr(line, " = ");
+        char* eq = strchr(line, '=');
         if (!pKey || !eq)
         {
             continue;
         }
+        const char* v = eq + 1 + strspn(eq + 1, " ");
+        while (eq > line && eq[-1] == ' ')
+        {
+            eq--;
+        }
         *eq = 0;
         const std::string name(line);
-        const char* v = eq + 3;
         if (strncmp(v, "dword:", 6) == 0)
         {
             DWORD d = strtoul(v + 6, NULL, 16);
@@ -219,6 +290,10 @@ void Load()
         }
     }
     fclose(f);
+    if (SetDefaults() | EnableMovieOnce() | ChooseLanguage())
+    {
+        Save();
+    }
 }
 
 LONG Open(HKEY root, LPCSTR subKey, PHKEY pResult, bool create)
@@ -262,6 +337,22 @@ void SaveUnsaved()
     }
 }
 } // namespace
+
+unsigned port_RegistryGeneration()
+{
+    return sGeneration;
+}
+
+void port_FlushRegistry()
+{
+    if (sUnsaved)
+    {
+        const bool defer = sDeferSaves;
+        sDeferSaves = false;
+        Save();
+        sDeferSaves = defer;
+    }
+}
 
 void port_DeferRegistrySaves(bool defer)
 {
@@ -366,6 +457,7 @@ LSTATUS WINAPI RegDeleteValueA(HKEY h, LPCSTR name)
     {
         return ERROR_FILE_NOT_FOUND;
     }
+    sGeneration++;
     Save();
     return ERROR_SUCCESS;
 }

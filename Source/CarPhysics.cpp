@@ -28,12 +28,17 @@
 #include "car_surface_type_more.hpp"
 
 #if defined(GTA2_PORT_SDL)
+// Port: the gamepad's analog triggers and stick for the player's car (port/compat/src/pad.cpp).
 void port_PadVehicleInput(float* pForward, float* pBackward, float* pSteer);
+#endif
+#if defined(GTA2_PORT)
+// Port: skid marks drawn between logic steps (SpawnSkidSegment).
+#include "../port/src/interpolation.hpp"
 #endif
 
 // Forward declarations: the functions below are in address order
 EXPORT s32 __stdcall get_skid_obj_type(s32 surface, Fix16 skid_len);
-static inline Fix16 __stdcall DotProductOOL_49E500(const Fix16_Point& Vector1, const Fix16_Point& Vector2);
+static inline Fix16 __stdcall DotProductOOL_49E500(PORT_CONST Fix16_Point& Vector1, PORT_CONST Fix16_Point& Vector2);
 static inline Fix16 __stdcall SquareFix16(const Fix16& value);
 EXPORT Fix16 __stdcall DotProduct(const Fix16_Point& Vector1, const Fix16_Point& Vector2);
 
@@ -1747,12 +1752,22 @@ void CarPhysics::SpawnSkidSegment(s32 box_idx, Fix16_Point wheel_offset, s32 sur
 
             Ang16 r = skid_vec.GetAngle();
             len = skid_vec.GetLength_all_out_of_line_abs();
+#if defined(GTA2_PORT)
+            // Skid marks leave 64 sprite shapes for the others: each mark takes two (collision and visual)
+            if (len > kFP16Zero_6FE20C && PortPool::RoomOrSkip(gSpriteShapePool->mPool.PortRoom(2 + 64), "a skid mark"))
+#else
             if (len > kFP16Zero_6FE20C)
+#endif
             {
                 Object* pObj =
                     gObject_5C->NewPhysicsObj(get_skid_obj_type(surface, len), obj_x, obj_y, mCp3, r);
                 if (pObj)
                 {
+#if defined(GTA2_PORT)
+                    // Port: frames between steps draw the wheel short of where it laid the mark; the mark comes
+                    // along with it, so it never shows ahead of the wheel.
+                    PortInterp::LaidMoving(pObj->mSprite, skid_vec.x.mValue, skid_vec.y.mValue);
+#endif
                     if (pObj->mSprite->IsStraddlingSlopeAndFlat())
                     {
                         pObj->RequestRemoval();
@@ -2223,10 +2238,10 @@ char_type CarPhysics::CheckPendingCollision()
 MATCH_FUNC(0x55F3B0)
 EXPORT Fix16_Point __stdcall ComputeCollisionImpulse(Fix16 OwnerMass,
                                                                 Fix16 TargetMass,
-                                                                const Fix16_Point& RelativeVelocity,
+                                                                PORT_CONST Fix16_Point& RelativeVelocity,
                                                                 Fix16_Point& DistToCollision_ByRef,
                                                                 Fix16_Point& CollisionIntersectPoint,
-                                                                const Fix16_Point& CoM_related,
+                                                                PORT_CONST Fix16_Point& CoM_related,
                                                                 Fix16_Point& TargetCoM,
                                                                 Fix16 OwnerMomOfInertia,
                                                                 Fix16 TargetMomOfInertia,
@@ -2305,7 +2320,7 @@ void CarPhysics::ApplyForceAndIntegrate(Fix16_Point* pPoint, Fix16_Point force)
 // GetLength_41E260 as inlined into ApplyImpactForcesAndDamage: both Abs are called out of line
 // (Abs_436A50) although the first multiply is inlined, which the plain inline can't give (Abs and operator*
 // have the same front-end size, 57).
-static inline Fix16 GetLength_AbsOutOfLine_41E260(const Fix16_Point& p)
+static inline Fix16 GetLength_AbsOutOfLine_41E260(PORT_CONST Fix16_Point& p)
 {
     if (p.x == FIX16_POINT_ZERO)
     {
@@ -2367,7 +2382,7 @@ void CarPhysics::ApplyAngularImpulse(Fix16 impulse)
 }
 
 MATCH_FUNC(0x55f9a0)
-void CarPhysics::ApplyForceScaledByMass(const Fix16_Point& force)
+void CarPhysics::ApplyForceScaledByMass(PORT_CONST Fix16_Point& force)
 {
     mForceAccum += force.Multiply(CarPhysics::CalculateMass());
 }
@@ -2391,7 +2406,7 @@ void CarPhysics::ApplyImpulseWithTrailerRedirect(Fix16_Point* pPoint)
 
 // https://decomp.me/scratch/TSKLx
 MATCH_FUNC(0x55fa60)
-Fix16 CarPhysics::ApplyImpactForcesAndDamage(Fix16_Point& PointOfForce, const Fix16_Point& Impulse, s32 base_dmg)
+Fix16 CarPhysics::ApplyImpactForcesAndDamage(Fix16_Point& PointOfForce, PORT_CONST Fix16_Point& Impulse, s32 base_dmg)
 {
     Fix16_Point NewImpulse;
     Fix16 ImpulseIntensity = GetLength_AbsOutOfLine_41E260(Impulse);
@@ -2434,7 +2449,7 @@ static inline Fix16 __stdcall DotProductInlined_49E500(Fix16_Point& Vector1, Fix
 }
 
 // DotProductInlined_49E500 with the out-of-line Fix16 operator copies
-static inline Fix16 __stdcall DotProductOOL_49E500(const Fix16_Point& Vector1, const Fix16_Point& Vector2)
+static inline Fix16 __stdcall DotProductOOL_49E500(PORT_CONST Fix16_Point& Vector1, PORT_CONST Fix16_Point& Vector2)
 {
     return Vector1.x.Multiply(Vector2.x).Add(Vector1.y.Multiply(Vector2.y));
 }
@@ -2446,7 +2461,7 @@ static inline Fix16 __stdcall SquareFix16(const Fix16& value)
 }
 
 MATCH_FUNC(0x55fc30)
-void CarPhysics::ApplyImpulseAndDamage(const Fix16_Point& point, s32 base_dmg)
+void CarPhysics::ApplyImpulseAndDamage(PORT_CONST Fix16_Point& point, s32 base_dmg)
 {
 
     Fix16_Point impulse;
@@ -3340,8 +3355,8 @@ void CarPhysics::ApplyThrottleInput()
         }
     }
 #if defined(GTA2_PORT_SDL)
-    // A trigger pressed part way stops the player's pedal at that part of its travel once the car rolls: from a
-    // standstill it goes all the way, as a car only starts past about two thirds of it.
+    // Port: analog triggers. One pressed part way stops the player's pedal at that part of its travel once the car
+    // rolls; from a standstill it goes all the way, as a car only starts past about two thirds of it.
     float forward, backward, steer;
     port_PadVehicleInput(&forward, &backward, &steer);
     const Fix16 cap = kFpFive * Fix16(mIsForwardGasOn ? forward : backward);
@@ -3368,7 +3383,7 @@ void CarPhysics::ApplyBrakePhysics()
             mBrakePressure = kBrakePressureMax; // 0x4000 fp16
         }
 #if defined(GTA2_PORT_SDL)
-        // A trigger pressed part way brakes the player's car that much.
+        // Port: analog triggers, one pressed part way brakes the player's car that much.
         float forward, backward, steer;
         port_PadVehicleInput(&forward, &backward, &steer);
         const Fix16 cap = kBrakePressureMax * Fix16(forward < backward ? forward : backward);
@@ -3414,7 +3429,7 @@ void CarPhysics::UpdateSteeringAngle()
         }
         mPointingAngRad = GetScaledTurnRatio(speed_factor / (kFpPoint6 * kFpPoint8), mTurnDirection);
 #if defined(GTA2_PORT_SDL)
-        // The stick pushed part way steers that much.
+        // Port: analog steering, the stick pushed part way steers that much; keys and the d-pad give 1.
         float forward, backward, steer;
         port_PadVehicleInput(&forward, &backward, &steer);
         mPointingAngRad = mPointingAngRad * Fix16(steer);

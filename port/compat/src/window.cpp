@@ -6,11 +6,14 @@
 #include <SDL3/SDL.h>
 #include <deque>
 #include <map>
+#include <stdlib.h>
+#include <string.h>
 #include <string>
 #include "port_platform.hpp"
 #include "../../src/prof.hpp"
 #include "../../src/sound_job.hpp"
 #include "../../renderer/gl_context.hpp"
+#include "../../setup/setup.hpp"
 
 namespace
 {
@@ -69,6 +72,7 @@ void Translate(const SDL_Event& e)
     switch (e.type)
     {
         case SDL_EVENT_QUIT:
+        case SDL_EVENT_TERMINATING:
         case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
             Post(h, WM_CLOSE, 0, 0);
             break;
@@ -99,9 +103,12 @@ void Translate(const SDL_Event& e)
         case SDL_EVENT_WINDOW_RESTORED:
             Post(h, WM_SIZE, SIZE_RESTORED, MAKELPARAM(sMainWindow->mW, sMainWindow->mH));
             break;
+        case SDL_EVENT_LOW_MEMORY:
+            SDL_Log("The system is low on memory");
+            break;
         case SDL_EVENT_KEY_DOWN:
             // Alt+Enter: the game's full screen toggle, a WM_SYSKEYDOWN with the context bit.
-            if (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT) && !e.key.repeat)
+            if (port_IsAltEnter(e) && !e.key.repeat)
             {
                 Post(h, WM_SYSKEYDOWN, VK_RETURN, 1 << 29);
             }
@@ -147,6 +154,11 @@ void port_PumpForStep()
     }
 }
 
+bool port_IsAltEnter(const SDL_Event& e)
+{
+    return e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT);
+}
+
 SDL_Window* port_GetSDLWindow(HWND h)
 {
     return h ? W(h)->mSdl : NULL;
@@ -172,10 +184,6 @@ void port_SetFullscreen(HWND h, bool fullscreen)
 
 extern "C" {
 
-static const unsigned char kIconPng[] = {
-#embed "../../resources/gta2.png"
-};
-
 ATOM WINAPI RegisterClassA(const WNDCLASSA* pClass)
 {
     Classes()[pClass->lpszClassName] = pClass->lpfnWndProc;
@@ -192,20 +200,29 @@ HWND WINAPI CreateWindowExA(DWORD exStyle, LPCSTR className, LPCSTR title, DWORD
     int windowW;
     int windowH;
     port_GetWindowSize(&windowW, &windowH);
-    SDL_Window* pSdl = SDL_CreateWindow(title, windowW, windowH, GLWindowFlags() | SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE);
+    const SDL_WindowFlags flags = port_Headless() ? SDL_WINDOW_HIDDEN : GLWindowFlags() | SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE;
+#if !defined(__3DS__)
+    // citro3d draws on the 3DS: no OpenGL attributes there.
+    if (!port_Headless())
+    {
+        SetGLWindowAttributes();
+    }
+#endif
+    SDL_Window* pSdl = SDL_CreateWindow(title, windowW, windowH, flags);
     if (!pSdl)
     {
+        SDL_Log("Window %dx%d: %s", windowW, windowH, SDL_GetError());
         return NULL;
     }
     Window* pWin = new Window{pSdl, it->second, (LONG)style, (LONG)exStyle, 0, title ? title : "", x, y, w, h};
     if (!sMainWindow)
     {
+        SDL_Log("Window created: %dx%d", windowW, windowH);
         sMainWindow = pWin;
-        if (SDL_Surface* pIcon = SDL_LoadPNG_IO(SDL_IOFromConstMem(kIconPng, sizeof(kIconPng)), true))
-        {
-            SDL_SetWindowIcon(pSdl, pIcon);
-            SDL_DestroySurface(pIcon);
-        }
+#if !defined(__3DS__)
+        // The 3DS has no window icon, nor the setup that gives it.
+        port_SetWindowIcon(pSdl);
+#endif
         port_UpdateGameResolution();
     }
     return reinterpret_cast<HWND>(pWin);
@@ -532,9 +549,11 @@ INT WINAPI MessageBoxA(HWND, LPCSTR text, LPCSTR caption, UINT type)
 {
     const SDL_MessageBoxFlags flags = (type & MB_ICONMASK) == MB_ICONERROR ? SDL_MESSAGEBOX_ERROR : SDL_MESSAGEBOX_INFORMATION;
     SDL_Log("%s: %s", caption ? caption : "", text ? text : "");
-    if (!getenv("GTA2_NO_MESSAGEBOX"))
+    // The game's boxes are all errors, most of them fatal.
+    const std::string shown = port_WithLogPath(text ? text : "");
+    if (!port_NoMessageBox())
     {
-        SDL_ShowSimpleMessageBox(flags, caption ? caption : "GTA2", text ? text : "", NULL);
+        SDL_ShowSimpleMessageBox(flags, caption ? caption : "GTA2", shown.c_str(), NULL);
     }
     return IDOK;
 }

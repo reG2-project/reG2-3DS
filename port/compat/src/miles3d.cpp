@@ -5,6 +5,7 @@
 #include "3rdParty/mss.h"
 #include "miles3d.hpp"
 #include "port_platform.hpp"
+#include "../../src/net_hooks.hpp" // gPortSampleStartHook
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,7 +28,7 @@ namespace
 // The game only opens a provider whose name starts like this (cSampleManager::Init3DProvider).
 const char kProviderName[] = "Microsoft DirectSound3D hardware support";
 const HPROVIDER kProvider = 1;
-const S32 kMaxSamples = 16;
+const S32 kMaxSamples = 64;
 
 #define GTA2_AL_FUNCS(X)                                       \
     X(LPALCCREATECONTEXT, alcCreateContext)                    \
@@ -134,7 +135,8 @@ SDL_SharedObject* OpenLibrary()
 #if defined(_WIN32)
     const char* const kNames[] = {"OpenAL32.dll", "soft_oal.dll"};
 #elif defined(__APPLE__)
-    const char* const kNames[] = {"libopenal.1.dylib", "libopenal.dylib"};
+    // In reG2.app the base path is Contents/Resources, the libraries are in Contents/Frameworks.
+    const char* const kNames[] = {"../Frameworks/libopenal.1.dylib", "libopenal.1.dylib", "libopenal.dylib"};
 #else
     const char* const kNames[] = {"libopenal.so.1", "libopenal.so"};
 #endif
@@ -443,7 +445,7 @@ DXDEC void AILCALL AIL_close_3D_provider(HPROVIDER)
 DXDEC void AILCALL AIL_3D_provider_attribute(HPROVIDER, C8 FAR* name, void FAR* val)
 {
     LOCK;
-    S32 value = -1;
+    s32 value = -1;
     if (strcmp(name, "Maximum supported samples") == 0)
     {
         value = kMaxSamples;
@@ -460,7 +462,7 @@ DXDEC void AILCALL AIL_set_3D_provider_preference(HPROVIDER, C8 FAR* name, void 
     LOCK;
     if (strcmp(name, "EAX environment selection") == 0)
     {
-        S32 env;
+        s32 env;
         memcpy(&env, val, sizeof(env));
         if (env >= 0 && env < 26)
         {
@@ -517,6 +519,10 @@ DXDEC void AILCALL AIL_start_3D_sample(H3DSAMPLE h)
     al.alSourceStop(s->mSource);
     ApplyLoop(s);
     al.alSourcePlay(s->mSource);
+    if (gPortSampleStartHook)
+    {
+        gPortSampleStartHook(h);
+    }
 }
 
 DXDEC void AILCALL AIL_end_3D_sample(H3DSAMPLE h)
@@ -647,7 +653,7 @@ DXDEC void AILCALL AIL_close_3D_provider(HPROVIDER)
 
 DXDEC void AILCALL AIL_3D_provider_attribute(HPROVIDER, C8 FAR*, void FAR* val)
 {
-    const S32 value = -1;
+    const s32 value = -1;
     memcpy(val, &value, sizeof(value));
 }
 

@@ -1,6 +1,6 @@
 #include "Game.hpp"
 #if defined(GTA2_PORT)
-#include "../port/src/view.hpp"
+// Port: the profiler's sections (port/src/prof.hpp) and the 3DS's texture preload.
 #include "../port/src/prof.hpp"
 struct STexture;
 void port_PreloadTexture(STexture* pTexture);
@@ -10,6 +10,10 @@ void port_PreloadTexture(STexture* pTexture);
 #define PORT_PROF_COUNT(count, n)
 #endif
 #include "ped_group_type.hpp"
+#if defined(GTA2_PORT)
+#include "../port/src/net_hooks.hpp" // the network game's hooks (port/docs/netcode.md)
+#include "../port/src/rand/owner.hpp" // PortRand::Scope
+#endif
 #include "ped_class.hpp"
 #include "AmbulanceService.hpp"
 #include "InputRecorder_67F8B0.hpp"
@@ -76,6 +80,28 @@ void port_PreloadTexture(STexture* pTexture);
 #include "sprite.hpp"
 #include "TextTable.hpp"
 #include "winmain.hpp"
+#if defined(GTA2_PORT)
+// Port: save checks (PortSaves::IsValid).
+#include "../port/src/saves.hpp"
+#if !defined(__3DS__)
+// Port: VIBRATION for explosions (ShakeCamerasAtPos) and HEAT HAZE over fires (Draw), which the 3DS does not have.
+#include "../port/src/rumble.hpp"
+#include "../port/src/heat_haze.hpp"
+#endif
+// Port: TWIN STICK split frames freed with the game's palettes (FreeSplits).
+#include "../port/src/twin_stick.hpp"
+#endif
+
+// A service only the server runs draws its own random numbers in a network game (port/src/rand/owner.hpp)
+#if defined(GTA2_PORT)
+    #define PORT_RAND_SERVICE(key, call) \
+        { \
+            PortRand::Scope portRandScope(key); \
+            call; \
+        }
+#else
+    #define PORT_RAND_SERVICE(key, call) call
+#endif
 
 DEFINE_GLOBAL_INIT(Fix16, kFpFive_67DECC, Fix16(5), 0x67DECC);
 DEFINE_STATIC_GLOBAL_INIT(Fix16, kFpFive, kFpFive_67DECC, 0x67DFB4);
@@ -180,7 +206,12 @@ void Game::LoadGameFiles()
     char_type* script_name = gGameSession.GetScriptName();
     gScriptManager->Load(script_name);
 
+#if defined(GTA2_PORT)
+    // Port: a save that fails PortSaves::IsValid (cut short, or not of this script) is skipped as missing.
+    if (strlen(gGameSession.GetSaveName()) != 0 && PortSaves::IsValid(gGameSession.GetSaveName()))
+#else
     if (strlen(gGameSession.GetSaveName()) != 0)
+#endif
     {
         char_type* debug_str = gGameSession.GetSaveName();
         gScriptManager->LoadSave(debug_str);
@@ -334,6 +365,13 @@ void Game::BootGame()
     }
     gPublicTransport_181C->SpawnTrainsFromStations(); // trains?
 
+#if defined(GTA2_PORT)
+    // Port: a network game's players past the script's PLAYER_PEDs get a ped too (InitializePlayerState needs one).
+    if (gPortExtraPlayerPeds)
+    {
+        gPortExtraPlayerPeds();
+    }
+#endif
     for (s32 i = 0; i < mNumPlayers; i++)
     {
         mPlayers[i]->InitializePlayerState();
@@ -417,12 +455,11 @@ void Game::Draw()
     pgbh_BeginScene();
 
     PORT_PROF_SECTION(kDrawMap);
-#if defined(GTA2_PORT)
-    PortView::SetTurn(PortView::kWorld);
-#endif
     gpMapRenderer->Draw(); // Note: Also seems to draw sprites
-#if defined(GTA2_PORT)
-    PortView::SetTurn(PortView::kOff);
+
+#if defined(GTA2_PORT) && !defined(__3DS__)
+    // Port: HEAT HAZE over fires and blasts, on the world but not on the HUD (an OpenGL effect, not on the 3DS).
+    PortHeatHaze::Draw();
 #endif
 
     PORT_PROF_SECTION(kDrawScores);
@@ -440,6 +477,12 @@ void Game::Draw()
     }
 
     PORT_PROF_SECTION(kDrawEnd);
+#if defined(GTA2_PORT)
+    if (gPortDrawOverlay)
+    {
+        gPortDrawOverlay(); // what the network game draws over the frame
+    }
+#endif
     pgbh_EndScene();
     FreeSurface();
     PORT_PROF_COUNT(kTiles, gpMapRenderer->mDrawnTileCount);
@@ -486,9 +529,39 @@ void Game::UpdatePaused()
     }
 }
 
+#if defined(GTA2_PORT)
+Ped* Game::PortNearestPlayerPed(Fix16 x, Fix16 y, bool bWantedFirst) const
+{
+    Ped* pBest = NULL;
+    Fix16 best_dist;
+    bool bBestWanted = false;
+    for (u32 i = 0; i < mNumPlayers; i++)
+    {
+        const Player* pPlayer = mPlayers[i];
+        Ped* pPed = pPlayer && pPlayer->mInUse ? pPlayer->mPlayerPed : NULL;
+        if (!pPed)
+        {
+            continue;
+        }
+        const bool bWanted = bWantedFirst && pPed->mWantedPoints > 0;
+        const Fix16 dist = Fix16::MaxAbsDistance(pPed->get_cam_x(), pPed->get_cam_y(), x, y);
+        if (!pBest || (bWanted && !bBestWanted) || (bWanted == bBestWanted && dist < best_dist))
+        {
+            pBest = pPed;
+            best_dist = dist;
+            bBestWanted = bWanted;
+        }
+    }
+    return pBest ? pBest : mLocalPlayer->mPlayerPed;
+}
+#endif
+
 MATCH_FUNC(0x4B9410)
 void Game::UpdateGame()
 {
+#if defined(GTA2_PORT)
+    PortRand::TickStart(gpRng->get_cur_rng()); // the owners' draws are numbered per tick
+#endif
     PORT_PROF_SECTION(kPlayers);
     Player** ppPlayerIter = mPlayers;
     u32 i = 0;
@@ -501,6 +574,17 @@ void Game::UpdateGame()
         i++;
         ppPlayerIter++;
     }
+#if defined(GTA2_PORT)
+    if (gPortAfterPlayersHook)
+    {
+        gPortAfterPlayersHook();
+    }
+    if (gPortWorldStill && gPortWorldStill())
+    {
+        gHud_2B00->UpdateHUD(); // the players' controls (the chat) and the HUD only
+        return;
+    }
+#endif
 
     gCollisionSoundQueue->Reset();
     gCollisionCounters->ResetCount();
@@ -516,13 +600,13 @@ void Game::UpdateGame()
     PORT_PROF_SECTION(kCrushers);
     gCrusherPool_94->CrushersService();
     PORT_PROF_SECTION(kGenerators);
-    gGeneratorPool_14AC->GeneratorsService();
+    PORT_RAND_SERVICE(PortRand::kGenerators, gGeneratorPool_14AC->GeneratorsService());
     PORT_PROF_SECTION(kPeds);
     gPedManager->PedsService();
     PORT_PROF_SECTION(kTransport);
     gPublicTransport_181C->PublicTransportService(); // trains & buses
     PORT_PROF_SECTION(kGarages);
-    gGarage_48->GaragesService();
+    PORT_RAND_SERVICE(PortRand::kGarages, gGarage_48->GaragesService());
     PORT_PROF_SECTION(kCars);
     gCarManager_6C->CarsService();
 
@@ -543,22 +627,22 @@ void Game::UpdateGame()
     PORT_PROF_SECTION(kScripts);
     if (!bSkip_mission)
     {
-        gScriptManager->ExecuteScriptThreads(); // missions
+        PORT_RAND_SERVICE(PortRand::kScripts, gScriptManager->ExecuteScriptThreads()); // missions
     }
 
     PORT_PROF_SECTION(kCrews);
-    gEmergencyCrewPool->ServiceAll();
+    PORT_RAND_SERVICE(PortRand::kEmergency, gEmergencyCrewPool->ServiceAll());
 
     PORT_PROF_SECTION(kAmbulance);
     if (!bSkip_ambulance)
     {
-        gAmbulance_110->AmbulancesService(); // ambulance
+        PORT_RAND_SERVICE(PortRand::kAmbulance, gAmbulance_110->AmbulancesService()); // ambulance
     }
 
     PORT_PROF_SECTION(kPolice);
     if (!bSkip_police)
     {
-        gPolice_7B8->Service();
+        PORT_RAND_SERVICE(PortRand::kPolice, gPolice_7B8->Service());
     }
 
     PORT_PROF_SECTION(kParticles);
@@ -581,7 +665,7 @@ void Game::UpdateGame()
     PORT_PROF_SECTION(kDoors);
     gDoor_4D4->DoorsService();
     PORT_PROF_SECTION(kFireTrucks);
-    gFirefighterPool_54->FireEnginesService(); // fire engines
+    PORT_RAND_SERVICE(PortRand::kFireEngines, gFirefighterPool_54->FireEnginesService()); // fire engines
 
     PORT_PROF_SECTION(kScores);
     if (!bExplodingScoresOff)
@@ -732,6 +816,10 @@ Player* Game::GetFirstPlayerWithoutPed()
 MATCH_FUNC(0x4B9790)
 void Game::ShakeCamerasAtPos(Fix16 amount, Fix16 x, Fix16 y)
 {
+#if defined(GTA2_PORT) && !defined(__3DS__)
+    // Port: VIBRATION, the explosions that shake the cameras shake the pad, more the nearer they are to the player.
+    PortRumble::Explosion(x, y);
+#endif
     Camera* pCam = IteratePlayerCamera();
     while (pCam)
     {
@@ -1331,6 +1419,12 @@ Game::~Game()
     {
         GTA2_DELETE_AND_NULL(mPlayers[i]);
     }
+#if defined(GTA2_PORT)
+    // Port: unset as before a session's first game. It pointed into a player deleted here, and AIM CAMERA reads it in
+    // the next game's first logic step, before Game::Draw sets it again.
+    gViewCamera = NULL;
+    PortTwinStick::FreeSplits();
+#endif
 
     GTA2_DELETE_AND_NULL(gpRng);
     GTA2_DELETE_AND_NULL(gText_0x14);

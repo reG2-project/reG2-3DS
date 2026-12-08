@@ -56,6 +56,10 @@ struct Sample
     int mFade = -1;            // frames left in a fade-out, -1 when not stopping
     std::vector<u8> mOwned;    // a fading copy's own frames, mData pointing here
     s32 mVoice = -1;           // its DSP channel (3DS)
+    // When the game started or stopped it, 0 once mixed: the mix puts a start or a stop at the same point of its
+    // next buffer, so that the game's rhythm (a shot every 3 steps) survives large audio buffers.
+    Uint64 mStartNs = 0;
+    Uint64 mStopNs = 0;
 };
 
 // The frames a stream keeps decoded ahead (0.37 s at 22050 Hz), and the bytes it reads from its file at once.
@@ -142,6 +146,52 @@ bool FadeStep(int* pFade, float* pGain)
 }
 
 Driver* sDriver;
+u32 sMixFrames; // the largest buffer mixed so far, under Lock()
+
+// GTA2_SOUND_LOG: once a second, the samples started, those stopped before they could play (lost), and the
+// delay from a start to its sound; 2: also a line per start and per first frame played.
+struct SoundLog
+{
+    bool mOn = SDL_getenv("GTA2_SOUND_LOG") != NULL;
+    bool mEach = mOn && SDL_atoi(SDL_getenv("GTA2_SOUND_LOG")) == 2;
+    Uint64 mSince = 0;
+    int mStarts = 0;
+    int mLost = 0;
+    int mPlayed = 0;
+    double mDelayMs = 0;
+    double mMaxDelayMs = 0;
+
+    void Started(const Sample* s, Uint64 now)
+    {
+        if (now - mSince >= 1000000000)
+        {
+            if (mSince && mStarts)
+            {
+                SDL_Log("sound: %d starts, %d lost, played after %.1f ms (at most %.1f)", mStarts, mLost,
+                        mPlayed ? mDelayMs / mPlayed : 0.0, mMaxDelayMs);
+            }
+            *this = SoundLog();
+            mSince = now;
+        }
+        mStarts++;
+        if (mEach)
+        {
+            SDL_Log("sound start %p at %.1f", (const void*)s->mData, now / 1e6);
+        }
+    }
+
+    void Played(const Sample* s, Uint64 startNs, Uint64 playNs)
+    {
+        if (mEach)
+        {
+            SDL_Log("sound mixed %p at %.1f", (const void*)s->mData, playNs / 1e6);
+        }
+        const double ms = (playNs - startNs) / 1e6;
+        mPlayed++;
+        mDelayMs += ms;
+        mMaxDelayMs = SDL_max(mMaxDelayMs, ms);
+    }
+} sSoundLog;
 
 #ifdef __3DS__
 // The DSP plays the sounds, unless the CPU mixer below was asked for. It has no limiter: the game's mix
@@ -646,6 +696,73 @@ void PrefetchStreams()
     }
 }
 
+// port_MovieSoundOpen's stream, converted to the mix's format and rate.
+SDL_AudioStream* sMovieSound;
+
+void MixMovieSound(float* out, int frames)
+{
+    static std::vector<float> sBuf;
+    sBuf.resize((size_t)frames * 2);
+    const int got = SDL_GetAudioStreamData(sMovieSound, sBuf.data(), (int)(sBuf.size() * sizeof(float)));
+    const float vol = sDriver->mMasterVolume / 127.0f;
+    for (int i = 0; i < got / (int)sizeof(float); i++)
+    {
+        out[i] += sBuf[i] * vol;
+    }
+}
+
+// The buffer being mixed covers the time since the previous one: a start or stop at that time's point in it.
+struct MixWindow
+{
+    Uint64 mFrom;
+    Uint64 mTo;
+    int mFrames;
+
+    int Offset(Uint64 ns) const
+    {
+        if (ns <= mFrom || mTo <= mFrom)
+        {
+            return 0;
+        }
+        return (int)SDL_min((ns - mFrom) * mFrames / (mTo - mFrom), (Uint64)mFrames - 1);
+    }
+};
+
+void MixSampleTimed(Sample* s, float* out, const MixWindow& window)
+{
+    int start = 0;
+    if (s->mStartNs)
+    {
+        start = window.Offset(s->mStartNs);
+        if (sSoundLog.mOn)
+        {
+            sSoundLog.Played(s, s->mStartNs, window.mTo + (Uint64)start * 1000000000 / kOutRate);
+        }
+    }
+    int stop = window.mFrames;
+    if (s->mStopNs)
+    {
+        stop = window.Offset(s->mStopNs);
+        if (stop <= start && s->mStartNs)
+        {
+            sSoundLog.mLost++;
+            s->mStatus = SMP_DONE;
+            return;
+        }
+        stop = SDL_max(stop, start);
+    }
+    s->mStartNs = 0;
+    MixSample(s, out + start * 2, stop - start);
+    if (s->mStopNs && s->mStatus == SMP_PLAYING)
+    {
+        s->mStopNs = 0;
+        s->mFade = kRampFrames;
+        MixSample(s, out + stop * 2, window.mFrames - stop);
+    }
+}
+
+Uint64 sMixedUntil;
+
 void SDLCALL AudioCallback(void*, SDL_AudioStream* stream, int additional, int)
 {
     const int frames = additional / (int)(2 * sizeof(float));
@@ -659,11 +776,15 @@ void SDLCALL AudioCallback(void*, SDL_AudioStream* stream, int additional, int)
         std::lock_guard<std::recursive_mutex> lock(Lock());
         if (sDriver)
         {
+            sMixFrames = SDL_max(sMixFrames, (u32)frames);
+            const Uint64 now = SDL_GetTicksNS();
+            const MixWindow window = {sMixedUntil ? sMixedUntil : now, now, frames};
+            sMixedUntil = now;
             for (Sample* s : sDriver->mSamples)
             {
                 if (s->mStatus == SMP_PLAYING)
                 {
-                    MixSample(s, mix.data(), frames);
+                    MixSampleTimed(s, mix.data(), window);
                 }
             }
             for (Stream* s : sDriver->mStreams)
@@ -676,7 +797,7 @@ void SDLCALL AudioCallback(void*, SDL_AudioStream* stream, int additional, int)
             for (size_t i = 0; i < sDriver->mFadingSamples.size();)
             {
                 Sample* s = sDriver->mFadingSamples[i];
-                MixSample(s, mix.data(), frames);
+                MixSampleTimed(s, mix.data(), window);
                 if (s->mStatus == SMP_PLAYING)
                 {
                     i++;
@@ -700,6 +821,10 @@ void SDLCALL AudioCallback(void*, SDL_AudioStream* stream, int additional, int)
                 }
                 delete s;
                 sDriver->mFadingStreams.erase(sDriver->mFadingStreams.begin() + i);
+            }
+            if (sMovieSound)
+            {
+                MixMovieSound(mix.data(), frames);
             }
         }
     }
@@ -786,6 +911,20 @@ void FeedStream(Stream* s)
     }
 }
 
+// The movie's sound on a stream voice: sMovieSound converts it to stereo 16-bit at its own rate.
+s32 sMovieVoice = -1;
+
+void FeedMovieSound()
+{
+    u32 room;
+    s16* pOut;
+    while ((pOut = DspVoices_Buffer(sMovieVoice, &room)) && SDL_GetAudioStreamAvailable(sMovieSound) >= (int)(room * 4))
+    {
+        SDL_GetAudioStreamData(sMovieSound, pOut, (int)(room * 4));
+        DspVoices_Submit(sMovieVoice, room);
+    }
+}
+
 // Every few milliseconds on the system core: decodes the streams ahead, feeds their voices and notes the
 // sounds that ended.
 void FeedDsp()
@@ -813,6 +952,10 @@ void FeedDsp()
             FeedStream(s);
         }
     }
+    if (sMovieSound && sMovieVoice >= 0)
+    {
+        FeedMovieSound();
+    }
 }
 #else
 void DspSet(Sample*)
@@ -829,8 +972,8 @@ Sample* S(HSAMPLE h)
     return reinterpret_cast<Sample*>(h);
 }
 
-// Stops the sample at once for the game, while a copy of it fades out. The copy keeps the frames the fade
-// reads, as the game may free the sample's data or load other sounds over it.
+// Stops the sample at once for the game, while a copy of it plays to the stop's point in the mix, then fades out.
+// The copy keeps the frames it reads, as the game may free the sample's data or load other sounds over it.
 void StopSample(Sample* s)
 {
 #ifdef __3DS__
@@ -840,22 +983,45 @@ void StopSample(Sample* s)
         s->mVoice = -1;
     }
 #endif
+    const u32 total = s->mData ? SampleFrames(s) : 0;
     const u32 first = (u32)s->mPos;
-    if (!sDsp && sDriver && s->mStatus == SMP_PLAYING && s->mFade < 0 && s->mData && first < SampleFrames(s))
+    if (!sDsp && sDriver && s->mStatus == SMP_PLAYING && s->mFade < 0 && first < total)
     {
-        const u32 frameBytes = s->mLen / SampleFrames(s);
-        const u32 frames = SDL_min((u32)(kRampFrames * (double)s->mRate / kOutRate) + 2, SampleFrames(s) - first);
+        const u32 frameBytes = s->mLen / total;
+        const u32 loopStart = SDL_min((u32)SDL_max(s->mLoopStart, 0) / frameBytes, total);
+        const u32 loopEnd = s->mLoopEnd < 0 ? total : SDL_min((u32)s->mLoopEnd / frameBytes, total);
+        // Up to the stop's point in the next buffer, then the fade-out, its loops played out.
+        const u32 want = (u32)((sMixFrames + kRampFrames) * (double)s->mRate / kOutRate) + 2;
         Sample* pCopy = new Sample(*s);
-        pCopy->mOwned.assign(s->mData + first * frameBytes, s->mData + (first + frames) * frameBytes);
+        pCopy->mOwned.reserve((size_t)want * frameBytes);
+        u32 f = first;
+        S32 loops = s->mLoopCount;
+        while (pCopy->mOwned.size() < (size_t)want * frameBytes)
+        {
+            if (f >= loopEnd)
+            {
+                if (loops == 1 || loopStart >= loopEnd)
+                {
+                    break;
+                }
+                loops -= loops > 1;
+                f = loopStart;
+            }
+            const u32 n = SDL_min(loopEnd - f, want - (u32)(pCopy->mOwned.size() / frameBytes));
+            pCopy->mOwned.insert(pCopy->mOwned.end(), s->mData + f * frameBytes, s->mData + (f + n) * frameBytes);
+            f += n;
+        }
         pCopy->mData = pCopy->mOwned.data();
-        pCopy->mLen = frames * frameBytes;
+        pCopy->mLen = (u32)pCopy->mOwned.size();
         pCopy->mPos -= first;
         pCopy->mLoopCount = 1;
+        pCopy->mLoopStart = 0;
         pCopy->mLoopEnd = -1;
-        pCopy->mFade = kRampFrames;
+        pCopy->mStopNs = SDL_GetTicksNS();
         sDriver->mFadingSamples.push_back(pCopy);
     }
     s->mStatus = SMP_DONE;
+    s->mStartNs = 0;
 }
 
 void DropFading()
@@ -1000,10 +1166,12 @@ void port_SuspendSound(bool suspended)
     UpdatePause();
 }
 
+// SDL calls its callback with its device and stream locks held, and the callback takes Lock(): SDL calls that lock a
+// running device or its stream come outside Lock(), or the two threads can wait on each other for ever
 DXDEC S32 AILCALL AIL_waveOutOpen(HDIGDRIVER FAR* drvr, LPHWAVEOUT FAR*, S32, LPWAVEFORMAT)
 {
-    LOCK;
-    if (getenv("GTA2_NO_SOUND"))
+    std::unique_lock<std::recursive_mutex> lock(Lock());
+    if (getenv("GTA2_NO_SOUND")) // the game goes on without sound
     {
         return -1;
     }
@@ -1036,10 +1204,15 @@ DXDEC S32 AILCALL AIL_waveOutOpen(HDIGDRIVER FAR* drvr, LPHWAVEOUT FAR*, S32, LP
         }
         SDL_Log("Audio: %s", SDL_GetCurrentAudioDriver());
     }
+    else
+    {
+        SDL_Log("Audio: the driver opened again");
+    }
     sDriver = new Driver();
     sReleased = false;
-    UpdatePause();
     *drvr = reinterpret_cast<HDIGDRIVER>(sDriver);
+    lock.unlock();
+    UpdatePause();
     return 0;
 }
 
@@ -1062,6 +1235,7 @@ DXDEC void AILCALL AIL_waveOutClose(HDIGDRIVER)
         }
     }
 #endif
+    SDL_Log("Audio: the driver closed");
     DropFading();
     delete sDriver;
     sDriver = NULL;
@@ -1137,9 +1311,15 @@ DXDEC void AILCALL AIL_start_sample(HSAMPLE h)
 {
     LOCK;
     StopSample(S(h));
+    const Uint64 now = SDL_GetTicksNS();
+    if (sSoundLog.mOn)
+    {
+        sSoundLog.Started(S(h), now);
+    }
     S(h)->mPos = 0;
     S(h)->mGain[0] = S(h)->mGain[1] = -1;
     S(h)->mStatus = SMP_PLAYING;
+    S(h)->mStartNs = now;
 #ifdef __3DS__
     if (sDsp)
     {
@@ -1237,6 +1417,7 @@ DXDEC HSTREAM AILCALL AIL_open_stream(HDIGDRIVER, char FAR* filename, S32)
         if (s->mFile)
         {
             fclose(s->mFile);
+            s->mFile = NULL;
         }
         delete s;
         return NULL;
@@ -1347,4 +1528,58 @@ DXDEC void AILCALL AIL_stream_ms_position(HSTREAM h, S32 FAR* total_milliseconds
     {
         *current_milliseconds = (S32)((long long)s->mPos * 1000 / s->mRate);
     }
+}
+
+bool port_MovieSoundOpen(int rate, int channels)
+{
+    LOCK;
+    port_MovieSoundClose();
+    if (!sDriver)
+    {
+        return false;
+    }
+    const SDL_AudioSpec src = {SDL_AUDIO_S16, channels, rate};
+    const SDL_AudioSpec dst = sDsp ? SDL_AudioSpec{SDL_AUDIO_S16, 2, rate} : SDL_AudioSpec{SDL_AUDIO_F32, 2, kOutRate};
+    sMovieSound = SDL_CreateAudioStream(&src, &dst);
+    if (!sMovieSound)
+    {
+        SDL_Log("Movie sound: %s", SDL_GetError());
+    }
+#ifdef __3DS__
+    if (sMovieSound && sDsp)
+    {
+        sMovieVoice = DspVoices_OpenStream();
+        if (sMovieVoice < 0)
+        {
+            SDL_DestroyAudioStream(sMovieSound);
+            sMovieSound = NULL;
+            return false;
+        }
+        DspVoices_Set(sMovieVoice, (float)rate, 1.0f, 1.0f);
+    }
+#endif
+    return sMovieSound != NULL;
+}
+
+void port_MovieSoundQueue(const void* pPcm, int bytes)
+{
+    LOCK;
+    if (sMovieSound)
+    {
+        SDL_PutAudioStreamData(sMovieSound, pPcm, bytes);
+    }
+}
+
+void port_MovieSoundClose()
+{
+    LOCK;
+#ifdef __3DS__
+    if (sMovieVoice >= 0)
+    {
+        DspVoices_Stop(sMovieVoice, true);
+        sMovieVoice = -1;
+    }
+#endif
+    SDL_DestroyAudioStream(sMovieSound);
+    sMovieSound = NULL;
 }

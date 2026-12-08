@@ -214,20 +214,32 @@ EXTERN_GLOBAL(Camera*, gViewCamera);
 // Screen positions of the 640x480 HUD layout. The port anchors them to the left, centre or right
 // (top, centre or bottom) of screens of other shapes.
 #if defined(GTA2_PORT)
+// Port: widescreen HUD and view, CAMERA ZOOM, HUD SCALE and SAFE AREA (port/src).
 Fix16 PortUiX(Fix16 x);
 Fix16 PortUiY(Fix16 y);
 Fix16 PortUiStringX(const wchar_t* pStr, Fix16 x, u16 font);
+// While one exists, every x position uses the centre anchor, so a group spanning the layout stays together.
+struct PortUiCentred
+{
+    PortUiCentred();
+    ~PortUiCentred();
+};
 // The screen's width over that of a 4:3 screen of the same height (1 when not wider).
 Fix16 PortViewWidthFactor();
-// The CHINATOWN camera's turn (port/src/view.cpp): the map area drawn, and sound offsets turned with the view.
-void PortViewTurnedExtent(Fix16& width, Fix16& height);
-void PortViewTurnSound(Fix16& x, Fix16& y);
-// Takes the turn PortViewTurnSound uses until the next call: at the start of each sound pass.
-void PortViewLatchSoundTurn();
-// A point of the 640x480 projection (IsCoordsPosVisible) turned with the view.
-void PortViewTurnPoint640(Fix16& x, Fix16& y);
-// A camera zoom with the player's zoom setting applied, for everything that depends on the view's size.
+// A camera zoom with the zoom setting (a network game: the server's step) applied, for everything that depends on the view's size.
 Fix16 PortCameraZoom(Fix16 zoom);
+// A network game's zoom step, the same for every player, instead of the setting.
+void PortSetNetworkCameraZoom(s32 step);
+// CAR CAMERA, ORIGINAL in a network game or a replay.
+enum PortCarCameraMode
+{
+    kPortCarCameraOriginal,
+    kPortCarCameraCentred,
+    kPortCarCameraLocked,
+};
+s32 PortCarCamera();
+// A camera zoom for following a ped in a car, with CAR ZOOM's steps.
+Fix16 PortCarCameraZoom(Fix16 zoom);
 // The HUD's scale on a screen of that size, with the HUD scale and safe area settings.
 Fix16 PortHudUiScale(u32 width, u32 height);
 // The 640x480 layout's scale that fits the screen, without the HUD settings.

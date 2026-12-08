@@ -1,11 +1,16 @@
 #define FIX16_POINT_ZERO kFpZero_7064C0
 #include "Hud.hpp"
 #if defined(GTA2_PORT)
+// Port: AUTOSAVE, RETRY JOBS, the pause menu, the day and night cycle, the frame loop, TWIN STICK and the MINIMAP on
+// the HUD.
+#include "../port/src/autosave.hpp"
+#include "../port/src/retry.hpp"
 #include "../port/src/pause_menu.hpp"
-#include "../port/src/view.hpp"
 #include "../port/src/day_night.hpp"
+#include "../port/src/frame_loop.hpp"
 #include "../port/src/twin_stick.hpp"
 #include "../port/src/hud_screen.hpp"
+#include "../port/src/minimap.hpp"
 // The groups a HUD screen of its own (the 3DS's bottom one) shows, and their draws, left out of frames that do not
 // redraw that screen.
 #define HUD_GROUP(group) PortHudScreen::SetGroup(PortHudScreen::group)
@@ -40,6 +45,15 @@
 #include "root_sound.hpp"
 #include "TextTable.hpp"
 #include "winmain.hpp"
+#if defined(GTA2_PORT)
+#include "../port/src/net_hooks.hpp" // the network game's hooks (port/docs/netcode.md)
+#include "../port/src/player_looks.hpp"
+#include "../port/src/player_names.hpp"
+#endif
+
+#if defined(GTA2_PORT_SDL)
+u16 port_TypedChar(s32 dik); // the character a key's last press typed, with shift (compat/src/dinput.cpp)
+#endif
 
 DEFINE_GLOBAL(Hud*, gHud_2B00, 0x706620);
 DEFINE_GLOBAL(s16, gDebugFont, 0x706600);
@@ -135,6 +149,7 @@ MATCH_FUNC(0x4bbbb0)
 Hud::~Hud()
 {
 #if defined(GTA2_PORT)
+    // Port: the pause menu's style and sounds, loaded with the city (Init) and freed with it.
     PortPauseMenu::Release();
 #endif
 }
@@ -448,6 +463,13 @@ void Hud_GangRespectBars::InitGangRespectBars()
 MATCH_FUNC(0x5cfe40)
 void Hud_PlayerNames::DrawPlayerNames()
 {
+#if defined(GTA2_PORT)
+    // Port: over each ped where the frame draws it, in screen pixels (port/src/player_names.cpp)
+    if (bStartNetworkGame && bShow_player_names)
+    {
+        PortDrawPlayerNames(sPlayerNameFont);
+    }
+#else
     if (bStartNetworkGame && bShow_player_names)
     {
         Camera* pCam = gGame_0x40->mLocalPlayer->get_camera();
@@ -482,6 +504,7 @@ void Hud_PlayerNames::DrawPlayerNames()
             }
         }
     }
+#endif
 }
 
 // ----------------------------------------------------
@@ -903,6 +926,15 @@ void Hud_Arrow::UpdateScreenPos()
 MATCH_FUNC(0x5d0c60)
 void Hud_Arrow::Service()
 {
+#if defined(GTA2_PORT)
+    // Port: no arrow to a player during the death countdown, when its ped waits hidden at the restart zone
+    const ArrowTrace& t = mTargets.mPrimaryTarget;
+    if (t.mTargetType == ArrowTargetType::Player_6 && t.mPlayer->GetInUse() && t.mPlayer->IsWaitingToRespawn(t.mPlayer->mPlayerPed))
+    {
+        mTargets.mGangInfo.mIsVisible = false;
+        return;
+    }
+#endif
     if (!UpdateTargets())
     {
         char_type bVisible = CheckVisibility();
@@ -936,6 +968,26 @@ void Hud_Arrow::DrawArrow()
             pPlayer = gGame_0x40->mLocalPlayer;
             pCam = pPlayer->get_camera();
 
+#if defined(GTA2_PORT)
+            // Port: a look's arrow may have a palette of its own (PortArrowIndex, SetPlayerArrowColour)
+            s32 arrow_sprite, arrow_type, arrow_remap;
+            PortArrowDecode(mTargets.mArrowSprtIdx, &arrow_sprite, &arrow_type, &arrow_remap);
+            if (arrow_type)
+            {
+                arrow_palette_type = arrow_type;
+            }
+            DrawFigure(sprite_types_enum::user_6,
+                       (s16)arrow_sprite,
+                       mScreenPosX,
+                       mScreenPosY,
+                       mRotation,
+                       pCam->mUiScale,
+                       arrow_palette_type,
+                       (s16)arrow_remap,
+                       1,
+                       14u,
+                       true);
+#else
             DrawFigure(sprite_types_enum::user_6,
                        mTargets.mArrowSprtIdx,
                        mScreenPosX,
@@ -947,6 +999,7 @@ void Hud_Arrow::DrawArrow()
                        1,
                        14u,
                        true);
+#endif
 
             s16 colour_related;
             switch (this->mTargets.mArrowColour)
@@ -999,6 +1052,14 @@ inline s32 TagGame::GetPlayerTime(Player* pPlayer)
 MATCH_FUNC(0x5d0dc0)
 void Hud_Arrow::SetPlayerArrowColour(Ped* pPed)
 {
+#if defined(GTA2_PORT)
+    // Port: each look's arrow from one table (port/src/player_looks.hpp), its palette with it (DrawArrow)
+    const PortPlayerLook* pLook = PortLookOf(pPed->mRemap);
+    if (pLook && pLook->mArrowSprite)
+    {
+        mTargets.mArrowSprtIdx = PortArrowIndex(*pLook);
+    }
+#else
     switch (pPed->mRemap)
     {
         case 11:
@@ -1027,6 +1088,7 @@ void Hud_Arrow::SetPlayerArrowColour(Ped* pPed)
         default:
             return;
     }
+#endif
 }
 
 MATCH_FUNC(0x5d0e40)
@@ -1475,7 +1537,15 @@ bool Hud_ChatInput::HandleChatInputKey(s32 action, Player* pPlayer)
         }
         else
         {
+#if defined(GTA2_PORT_SDL)
+            // the game's table where no keyboard typed it: a network server's copy of a client's line (the key events),
+            // unless the client said what it typed
+            const u16 sent = gPortChatChar ? gPortChatChar(pPlayer, action) : 0;
+            const u16 typed = sent ? sent : port_TypedChar(action);
+            const u16 char_value = gText_0x14->RemapExtendedChar(typed ? typed : gKeybrd_0x204->GetKey(action));
+#else
             const u16 char_value = gText_0x14->RemapExtendedChar(gKeybrd_0x204->GetKey(action));
+#endif
             if (char_value)
             {
                 if (pPlayer->mChatTextIdx < 79)
@@ -2297,6 +2367,10 @@ void Hud_Brief::DrawBrief()
 {
     if (mCurrBriefs)
     {
+#if defined(GTA2_PORT)
+        // Port: widescreen HUD, the face and the text span the layout's width, so they stay together, centred.
+        PortUiCentred centred;
+#endif
         DrawFigureScaled(sprite_types_enum::user_6,
                          mFaceVariant + 3 * mFaceIdx + 16,
                          (32), // x
@@ -2391,6 +2465,14 @@ inline void Hud_Arrow::SetMinRadiusPos(s32 steps)
 {
     mMinRadiusPos = kArrowRadiusOffset + kArrowMinRadiusStep * steps;
 }
+
+#if defined(GTA2_PORT)
+void Hud_Arrow::PortStart(s32 idx)
+{
+    Reset();
+    SetMinRadiusPos(16 - idx);
+}
+#endif
 
 MATCH_FUNC(0x5d4400)
 void Hud_Brief::SetHudBrief(s32 priority, const char_type* pTextIdStr)
@@ -2716,6 +2798,12 @@ void Hud_MpMessage::DecrementTimer()
 MATCH_FUNC(0x5d5770)
 void Hud_MpMessage::AnnounceKill(Player* killer, Player* victim)
 {
+#if defined(GTA2_PORT)
+    if (gPortServerKillNotices)
+    {
+        return;
+    }
+#endif
     if (killer->IsUser())
     {
         if (victim->IsUser())
@@ -2991,6 +3079,12 @@ void Hud_PlayerStats::DrawPlayerStats()
 
     if (bStartNetworkGame)
     {
+#if defined(GTA2_PORT)
+        // Port: a network client's line shows its standing in place of the game's frags or tag time counter
+        const bool standings = gPortDrawNetStandings && gPortDrawNetStandings();
+        if (!standings)
+        {
+#endif
         if (IsTagGame())
         {
             swprintf(buffer,
@@ -2998,8 +3092,16 @@ void Hud_PlayerStats::DrawPlayerStats()
                      gTagGame.GetPlayerTime(pPlayer) / 60,
                      gTagGame.GetPlayerTime(pPlayer) % 60);
 
+#if defined(GTA2_PORT)
+            // Port: the port's looks' colours have other font remaps (player_looks.hpp)
+            s32 text_palette_type;
+            u16 text_palette;
+            PortHudTextPalette(pPlayer->mHudPaletteType, pPlayer->mHudPalette, &text_palette_type, &text_palette);
+            DrawStringScaledPalette(buffer, 420, 4, gStyleTextFont, text_palette_type, text_palette, 0, 0);
+#else
             const s32 text_palette_type = (pPlayer->mHudPaletteType != palette_types_enum::user_remaps_7) ? palette_types_enum::sprites_2 : palette_types_enum::font_remaps_8;
             DrawStringScaledPalette(buffer, 420, 4, gStyleTextFont, text_palette_type, pPlayer->mHudPalette - 1, 0, 0);
+#endif
         }
         else
         {
@@ -3007,6 +3109,14 @@ void Hud_PlayerStats::DrawPlayerStats()
             pFragDigits->DrawDigitsRightAligned(490, 4);
         }
 
+#if defined(GTA2_PORT)
+        }
+        // Port: a network client's rank and score (net/engine/scoreboard.cpp) instead of a row per player
+        if (standings)
+        {
+            return;
+        }
+#endif
         s32 ypos = 8;
         for (Player* pMultiPlayer = gGame_0x40->IterateFirstPlayer(); pMultiPlayer != NULL;
              pMultiPlayer = gGame_0x40->IterateNextPlayer())
@@ -3033,8 +3143,16 @@ void Hud_PlayerStats::DrawPlayerStats()
                              gTagGame.GetPlayerTime(pMultiPlayer) / 60,
                              gTagGame.GetPlayerTime(pMultiPlayer) % 60);
 
+#if defined(GTA2_PORT)
+                    // Port: the port's looks' colours have other font remaps (player_looks.hpp)
+                    s32 text_palette_type;
+                    u16 text_palette;
+                    PortHudTextPalette(pMultiPlayer->mHudPaletteType, pMultiPlayer->mHudPalette, &text_palette_type, &text_palette);
+                    DrawStringScaledPalette(buffer, score_end_xpos + 20, static_cast<u32>(ypos), gStyleTextFont, text_palette_type, text_palette, 0, 0);
+#else
                     const s32 text_palette_type = (pMultiPlayer->mHudPaletteType != palette_types_enum::user_remaps_7) ? palette_types_enum::sprites_2 : palette_types_enum::font_remaps_8;
                     DrawStringScaledPalette(buffer, score_end_xpos + 20, static_cast<u32>(ypos), gStyleTextFont, text_palette_type, pMultiPlayer->mHudPalette - 1, 0, 0);
+#endif
                 }
                 else
                 {
@@ -3223,13 +3341,19 @@ void Hud_PauseScreen::DrawPause()
     u32 sprite_type;
     u16 sprite_pal = 0;
 #if defined(GTA2_PORT)
-    if (PortPauseMenu::IsOpen())
+    // Port: with the pause menu open, the original's pause screen is drawn only for the menu's STATISTICS lines.
+    if (PortPauseMenu::IsOpen() && !PortPauseMenu::IsDrawingStats())
     {
         return;
     }
 #endif
     if (gGame_0x40->IsPaused() && !gGame_0x40->mLocalPlayer->mShowQuitMessage)
     {
+#if defined(GTA2_PORT)
+        // Port: for the pause menu's STATISTICS, no banner: the section line only, which the menu places.
+        if (!PortPauseMenu::IsDrawingStats())
+        {
+#endif
         DrawFigureScaled(sprite_types_enum::user_6, 134, 227, 180, kAngZero_706610, palette_types_enum::sprites_2, 0, 0, 0);
         DrawFigureScaled(sprite_types_enum::user_6, 136, 320, 180, kAngZero_706610, palette_types_enum::sprites_2, 0, 0, 0);
         DrawFigureScaled(sprite_types_enum::user_6, 135, 413, 180, kAngZero_706610, palette_types_enum::sprites_2, 0, 0, 0);
@@ -3241,6 +3365,10 @@ void Hud_PauseScreen::DrawPause()
         u32 y_offset = !gText_0x14->LangIsJapanese() ? 158 : 164;
 
         DrawStringScaledPalette(pPauseText, (640 - max_width) / 2, y_offset, sPauseFont, palette_types_enum::sprites_2, 0, 0, 0);
+#if defined(GTA2_PORT)
+        // Port: end of the STATISTICS check above.
+        }
+#endif
 
         if (!gGameSession.IsBonusStage())
         {
@@ -3393,15 +3521,23 @@ void Hud::DrawGui()
         HUD_GROUP(kStats);
         HUD_DRAW(mPlayerStats.DrawPlayerStats());
 #if defined(GTA2_PORT)
+        // Port: the MINIMAP and the waypoint's arrow, the CLOCK, SHOW FPS, SAVING, the RETRY hint and the TWIN STICK
+        // reticle with the HUD.
+#if !defined(__3DS__)
+        // The 3DS has its minimap on the bottom screen and its own SHOW FPS overlay (port/3ds).
+        PortMinimap::Draw();
+        PortMinimap::DrawWaypointArrow();
+#endif
         HUD_DRAW(PortDayNight::DrawClock());
         HUD_GROUP(kWorld);
-        PortTwinStick::DrawReticle();
-        PortView::SetTurn(PortView::kMarkers);
-        mUnderRoofArrowMarker.Draw();
-        PortView::SetTurn(PortView::kOff);
-#else
-        mUnderRoofArrowMarker.Draw();
+#if !defined(__3DS__)
+        PortFrameLoop::DrawFps();
 #endif
+        PortAutosave::Draw();
+        PortRetry::Draw();
+        PortTwinStick::DrawReticle();
+#endif
+        mUnderRoofArrowMarker.Draw();
         mPlayerNames.DrawPlayerNames();
         HUD_GROUP(kWanted);
         HUD_DRAW(mWantedLevel.DrawWantedLevel());
@@ -3419,19 +3555,18 @@ void Hud::DrawGui()
         HUD_DRAW(mPagers.DrawPagers());
         HUD_GROUP(kWorld);
         mTexts.Service();
-#if defined(GTA2_PORT)
-        PortView::SetTurn(PortView::kMarkers);
-        mArrows.DrawArrows();
-        PortView::SetTurn(PortView::kOff);
-#else
-        mArrows.DrawArrows();
+#if defined(GTA2_PORT) && !defined(__3DS__)
+        // Port: with MINIMAP ONLY, phones and targets on the minimap alone, while it shows (not the 3DS's minimap).
+        if (!PortMinimap::HidesArrows())
 #endif
+        mArrows.DrawArrows();
         mMpMessage.Draw();
         mMessage.DrawMessage();
         mPauseScreen.DrawPause();
         mChatInput.DrawChatMessages();
         mQuitMessage.DrawQuitMessage();
 #if defined(GTA2_PORT)
+        // Port: the in-game pause menu that Escape or the pad's Start opens.
         PortPauseMenu::Draw();
 #endif
     }
@@ -3457,6 +3592,14 @@ void Hud::UpdateHUD()
     mPagers.UpdatePagers();
     mTexts.RemoveExpired();
     mArrows.UpdateArrows();
+#if defined(GTA2_PORT) && !defined(__3DS__)
+    // Port: the MINIMAP's and the MAP's places explored, pins and waypoint arrow, moved as the game's arrows are
+    // (the 3DS's bottom-screen minimap keeps its own).
+    PortMinimap::Update();
+#elif defined(GTA2_PORT)
+    // Port: the places explored, for the 3DS's bottom-screen minimap and the saves.
+    PortMinimap::MarkExplored();
+#endif
     mGangRespectBars.UpdateGangRespectBars();
     mMessage.DecrementTimeToShow();
     mMpMessage.DecrementTimer();
@@ -3532,6 +3675,7 @@ void Hud::Init()
     mWantedLevel.Init();
     mArrows.CreatePlayerArrows();
 #if defined(GTA2_PORT)
+    // Port: the pause menu's style and sounds loaded with the city, so that opening the menu does not stall a frame.
     PortPauseMenu::Preload();
 #endif
 }
@@ -3540,6 +3684,7 @@ MATCH_FUNC(0x5d6c20)
 bool Hud::HandleInputKey(s32 action, Player* pPlayer)
 {
 #if defined(GTA2_PORT)
+    // Port: the pause menu takes Escape, the pad's Start and its own keys first.
     if (PortPauseMenu::HandleKey(action, pPlayer))
     {
         return true;
@@ -3552,6 +3697,7 @@ MATCH_FUNC(0x5d6c70)
 bool Hud::IsInputKeyConsumed(s32 action)
 {
 #if defined(GTA2_PORT)
+    // Port: no key reaches the game while the pause menu is open.
     if (PortPauseMenu::IsOpen())
     {
         return true;
@@ -3564,7 +3710,7 @@ MATCH_FUNC(0x5d6cb0)
 bool Hud::IsQuitMessageInputKey(s32 action)
 {
 #if defined(GTA2_PORT)
-    // The game drops other keys while paused, and they stay out of replays.
+    // Port: the pause menu's keys, which the paused game drops otherwise, and which stay out of replays.
     if (PortPauseMenu::IsOpen())
     {
         return true;

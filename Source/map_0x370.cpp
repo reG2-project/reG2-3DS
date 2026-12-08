@@ -255,10 +255,17 @@ s32 Map_0x370::FindZoneIdxByName(const char_type* pZoneName, u8 zone_name_len)
     return -1;
 }
 
+#if defined(GTA2_PORT)
+// A file static in port builds: registered from the start, so the network game rolls it back and sends it to clients
+DEFINE_STATIC_GLOBAL(s16, sLastIdx_6F626C, 0x6F626C);
+#endif
+
 MATCH_FUNC(0x4DF0F0)
 gmp_map_zone* Map_0x370::GetNextZoneOfTypeRoundRobin(u8 zone_type)
 {
+#if !defined(GTA2_PORT)
     static s16 sLastIdx_6F626C; // the turn, one for every zone type: a call for one type moves it on for the others too
+#endif
 
     s16 zone_stack[40];
 
@@ -4467,7 +4474,7 @@ void Map_0x370::OnModifiedMapDataLoaded(u32 column_bytes, u32 block_bytes, u32 o
 }
 
 MATCH_FUNC(0x4E8CF0)
-void Map_0x370::GetModifiedMapData(u16*** outColumnPtr,
+void Map_0x370::GetModifiedMapData(gmp_column_word** outColumnPtr,
                            u32* outColumnBytes,
                            gmp_block_info** outBlockPtr,
                            u32* outBlockBytes,
@@ -4574,7 +4581,12 @@ void Map_0x370::build_zone_list(u32 chunk_size)
         in_use_size += zone_data_size;
         pZone = reinterpret_cast<gmp_map_zone*>(reinterpret_cast<u8*>(pZone) + zone_data_size);
     }
+#if defined(GTA2_PORT_64BIT)
+    // Port: 64-bit, the zone list sized for the target's pointers.
+    mpZones = static_cast<gmp_zone_list*>(Memory::Checked_malloc(offsetof(gmp_zone_list, mZoneArray) + sizeof(gmp_map_zone*) * num_zones));
+#else
     mpZones = static_cast<gmp_zone_list*>(Memory::Checked_malloc(4 * num_zones + 4));
+#endif
 
     in_use_size = 0;
     mpZones->mNumZones = num_zones;
@@ -4675,7 +4687,7 @@ void Map_0x370::load_dmap(u32 len)
     u32 m_size = mColumnWordExtra * sizeof(u32);
     u32 column_data_size = mpDmap->mColumnWords * sizeof(u32);
 
-    mpDmap->mpColumn = static_cast<u16**>(Memory::Checked_malloc(m_size));
+    mpDmap->mpColumn = static_cast<gmp_column_word*>(Memory::Checked_malloc(m_size));
 
     File::Global_Read(mpDmap->mpColumn, column_data_size);
 

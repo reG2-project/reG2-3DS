@@ -35,6 +35,26 @@
 #include "voice_line.hpp"
 #include "car_shop_event.hpp"
 #include <math.h>
+#if defined(GTA2_PORT)
+#include "../port/src/rand/sound.hpp" // VC6's rand, on a stream of its own in a network game (port/docs/netcode.md)
+#include "../port/src/net_hooks.hpp" // the network game's hooks (port/docs/netcode.md)
+#include <stdio.h>
+#include "Char_Pool.hpp"
+
+// A car's own sounds take the sample indices 0 to 15 and 100 to 199, a char's 0 to 5: a player's death cry has its own,
+// apart from the voice's (2), so that a client's sound log never takes it for another line of the same ped (sound_log.cpp)
+static const u8 kDeathCrySampleIndex = 16;
+
+// The death cries' channels: the frame each started and the frames it lasts, to tell a cry cut short from one that ended
+static u32 sPortCryFrame;
+static u32 sPortCryStart[SOUND_CHANNELS];
+static s32 sPortCryLength[SOUND_CHANNELS];
+
+static bool IsPortDeathCry(const sound_0x68& sample)
+{
+    return sample.mSampleIndex == kDeathCrySampleIndex && sample.mSampIdx >= 228 && sample.mSampIdx <= 232;
+}
+#endif
 
 // Forward declarations: the functions below are in address order
 EXTERN_GLOBAL(u16, gObjSoundDelayKind17);
@@ -571,6 +591,18 @@ void sound_obj::ProcessCar(Sound_Params* pParams)
     Car* pCar = pParams->mpObj->mCarBcPtr;
     if (pCar)
     {
+#if defined(GTA2_PORT)
+        // Port: a player killed in a car has no char to cry out with: its car does, once a frame
+        for (Ped* pPed = gPortPlayersDeathCry ? gPedPool->GetFirstPed() : NULL; pPed; pPed = pPed->mpNext)
+        {
+            if (pPed->mCar == pCar && !pPed->mGameObject && pPed->is_player() && pPed->mVoiceEvent == 4)
+            {
+                pPed->TakeVoiceEvent();
+                PortPlayerDeathCry(pParams, pPed);
+                break;
+            }
+        }
+#endif
         pParams->mbDrivenByPlayer = pCar->IsDrivenByPlayer();
 
         SoundPosEntry* pAlloc = mAudioEntities[msQueueSample.mEntityIndex].mpAlloc;
@@ -815,7 +847,12 @@ bool sound_obj::SelectCarObjectCollisionSound(CollisionEvent* pEvent)
         return SelectObjectImpactSound(pEvent, 3);
     }
     PlayPickupVoice(pEvent->mObjectModel);
+#if defined(GTA2_PORT)
+    // Port: only the voice; true would queue the scratch sample as it stands (rate 0 before any sound: SIGFPE on x86)
+    return false;
+#else
     return true;
+#endif
 }
 
 MATCH_FUNC(0x413040)
@@ -876,7 +913,12 @@ bool sound_obj::SelectPedObjectCollisionSound(CollisionEvent* pEvent)
         return SelectObjectImpactSound(pEvent, 7);
     }
     PlayPickupVoice(pEvent->mObjectModel);
+#if defined(GTA2_PORT)
+    // Port: only the voice; true would queue the scratch sample as it stands (rate 0 before any sound: SIGFPE on x86)
+    return false;
+#else
     return true;
+#endif
 }
 
 MATCH_FUNC(0x413120)
@@ -1624,6 +1666,14 @@ void sound_obj::HandleTrainCabRollingFrictionSound(Sound_Params* pParams)
 MATCH_FUNC(0x4145E0)
 bool sound_obj::GetCar(s32 idx, Car** ppOut) const
 {
+#if defined(GTA2_PORT)
+    // Port: a queued car sample can outlive its entity (a network client's rollback restores the entities, not the
+    // queues): the slot may hold another kind of object now, whose mpAny isn't a sprite
+    if (mAudioEntities[idx].mbUsed && mAudioEntities[idx].mpObj->mObjectType != SoundObjectTypeEnum::Sprite_1)
+    {
+        return false;
+    }
+#endif
     if (mAudioEntities[idx].mbUsed)
     {
         Sprite* pSprite = mAudioEntities[idx].mpObj->mpAny.pSprite;
@@ -3445,6 +3495,9 @@ bool sound_obj::CalculateDistance(Fix16 max_dist)
         }
         return true;
     }
+#if defined(GTA2_PORT)
+    gPortSoundStats.outOfRange[gPortSoundSide]++;
+#endif
     return false;
 }
 
@@ -3457,6 +3510,9 @@ bool sound_obj::VolCalc(u8 base_volume, Fix16 max_dist, bool bHasSolidAbove)
     {
         msQueueSample.mnVolume = volume >> 1;
     }
+#if defined(GTA2_PORT)
+    gPortSoundStats.silent[gPortSoundSide] += msQueueSample.mnVolume == 0;
+#endif
     return msQueueSample.mnVolume != 0 ? true : false;
 }
 
@@ -3536,7 +3592,7 @@ void sound_obj::Init()
         if (mbSoundInitialized)
         {
             mB3dSound = 0;
-            mnActiveSamples = 16;
+            mnActiveSamples = SOUND_CHANNELS;
             AddVocalsEntity();
         }
     }
@@ -3580,14 +3636,24 @@ void sound_obj::Service()
     static char_type bWasPaused_674E24;
     if (gGame_0x40)
     {
+#if defined(GTA2_PORT)
+        // A network game's results (gPortWorldStill): the world's sounds stop as in a pause, without the pause's vocal
+        const bool still = gPortWorldStill && gPortWorldStill();
+        mIsPaused = gGame_0x40->mGameState == GameState::Paused_2 || still;
+#else
         mIsPaused = gGame_0x40->mGameState == GameState::Paused_2;
+#endif
         if (!mIsPaused)
         {
             GenerateIntegerRandomNumberTable();
         }
         else
         {
+#if defined(GTA2_PORT)
+            if (!bWasPaused_674E24 && !still)
+#else
             if (!bWasPaused_674E24)
+#endif
             {
                 gSampManager.CloseVocalStream(1);
                 gSampManager.PlayVocal(1, 7, true); // FREEZE
@@ -3611,7 +3677,6 @@ void sound_obj::Service()
             }
         }
 #if defined(GTA2_PORT)
-        PortViewLatchSoundTurn();
         if (!mIsPaused && PortSoundJob::Defer())
         {
             return;
@@ -3643,6 +3708,9 @@ s32 sound_obj::AddSoundObject(SoundObject* pSoundObj)
                 }
                 else
                 {
+#if defined(GTA2_PORT)
+                    gPortSoundStats.cameraRefused++;
+#endif
                     return 0;
                 }
             }
@@ -3682,6 +3750,9 @@ s32 sound_obj::AddSoundObject(SoundObject* pSoundObj)
                 }
             }
 
+#if defined(GTA2_PORT)
+            gPortSoundStats.entityAdds++;
+#endif
             return idx;
         }
         idx++;
@@ -3689,6 +3760,9 @@ s32 sound_obj::AddSoundObject(SoundObject* pSoundObj)
         ++pEntityIter;
     }
 
+#if defined(GTA2_PORT)
+    gPortSoundStats.addFails++;
+#endif
     return 0;
 }
 
@@ -3734,6 +3808,9 @@ void sound_obj::FreeSoundEntry(u32 idx)
     mAudioEntities[idx].mbUsed = false;
     mAudioEntities[idx].mpObj->mpAny.pAny = NULL;
     mAudioEntities[idx].mAge = 0;
+#if defined(GTA2_PORT)
+    gPortSoundStats.entityFrees++;
+#endif
 
     if (mAudioEntities[idx].mpObj->mObjectType == SoundObjectTypeEnum::Camera_0xBC_5)
     {
@@ -3765,8 +3842,24 @@ bool sound_obj::LoadStyle(const char_type* pStyleName)
 {
     if (mbSoundInitialized)
     {
+#if defined(GTA2_PORT)
+        // Port: the bank's load in the log, for a game without sound to tell why
+        const char_type* pName = GetFileName(pStyleName);
+        const bool bLoaded = gSampManager.LoadWavSdtData(pName);
+        s32 count = 0;
+        for (s32 i = 0; i < 320; i++)
+        {
+            count += gSampManager.GetSampleLength(i) != 0;
+        }
+        printf("Sound bank %s: %s, %d samples\n", pName, bLoaded ? "loaded" : "NOT loaded", count);
+        return bLoaded;
+#else
         return gSampManager.LoadWavSdtData(GetFileName(pStyleName));
+#endif
     }
+#if defined(GTA2_PORT)
+    printf("Sound bank for %s: none, the sound isn't initialised\n", pStyleName);
+#endif
     return false;
 }
 
@@ -3791,6 +3884,13 @@ const char_type* sound_obj::GetFileName(const char_type* pStr)
         {
             break;
         }
+#if defined(GTA2_PORT)
+        // Port: a style name is cut to the buffer's size (it comes from the network).
+        if (src_idx == GTA2_COUNTOF(sSoundFileName) - 1)
+        {
+            break;
+        }
+#endif
         sSoundFileName[src_idx] = pTmp[src_idx];
         src_idx++;
     }
@@ -3863,7 +3963,7 @@ bool sound_obj::Set3DSound(char_type b3dSound)
                 {
                     gSampManager.AllocSamples(1);
                     mB3dSound = 0;
-                    mnActiveSamples = 16;
+                    mnActiveSamples = SOUND_CHANNELS;
                     return false;
                 }
             }
@@ -3871,7 +3971,7 @@ bool sound_obj::Set3DSound(char_type b3dSound)
             if (gSampManager.AllocSamples(1))
             {
                 mB3dSound = 0;
-                mnActiveSamples = 16;
+                mnActiveSamples = SOUND_CHANNELS;
                 return true;
             }
 
@@ -3905,7 +4005,24 @@ void sound_obj::ServiceSoundEffects()
     {
         mnActiveSampleQueue = mnActiveSampleQueue != 1;
         ClearRequestedQueue();
+#if defined(GTA2_PORT)
+        gPortSoundStats.frames++;
+        gPortSoundStats.pausedFrames += mIsPaused;
+        gPortSoundStats.noListenerFrames += !mType5Idx;
+        // Port: a network client's sound log (port/net/engine/sound_log.cpp) notes what this frame asks for and adds
+        // what its resimulated ticks owe
+        if (gPortSoundRequestsHook)
+        {
+            gPortSoundRequestsHook(false);
+        }
         InterrogateAudioEntities();
+        if (gPortSoundRequestsHook)
+        {
+            gPortSoundRequestsHook(true);
+        }
+#else
+        InterrogateAudioEntities();
+#endif
         AddReleasingSounds();
         AdjustSamplesVolume();
         ProcessActiveQueues();
@@ -4106,6 +4223,18 @@ MATCH_FUNC(0x41A850)
 void sound_obj::AddSampleToRequestedQueue()
 {
     u32 newVol = msQueueSample.mReleasingVolumeModificator * (127 - msQueueSample.mnVolume);
+#if defined(GTA2_PORT)
+    {
+        const SoundObject* pObj = mAudioEntities[msQueueSample.mEntityIndex].mpObj;
+        const s32 type = pObj ? pObj->mObjectType : 0;
+        const int kind = msQueueSample.mpReleaseSource ? PortSoundStats::kReleasing
+            : type == SoundObjectTypeEnum::Sprite_1                     ? PortSoundStats::kSprite
+            : type == SoundObjectTypeEnum::Weapon_30_7                  ? PortSoundStats::kWeapon
+            : type == SoundObjectTypeEnum::CollisionSoundQueue_6        ? PortSoundStats::kCollision
+                                                                        : PortSoundStats::kOther;
+        gPortSoundStats.requests[gPortSoundSide][kind]++;
+    }
+#endif
 
     u8 new_requested_count;
     if (mSampleRequestQueuesStatus[mnActiveSampleQueue] < mnActiveSamples)
@@ -4119,6 +4248,9 @@ void sound_obj::AddSampleToRequestedQueue()
 
         if (masSamples[mnActiveSampleQueue][new_requested_count].mnCalculatedVolume <= newVol)
         {
+#if defined(GTA2_PORT)
+            gPortSoundStats.queueFull[gPortSoundSide]++;
+#endif
             return;
         }
     }
@@ -4135,7 +4267,15 @@ MATCH_FUNC(0x41A910)
 void sound_obj::AddDetailsToRequestedOrderList(u8 sample)
 {
     u8 i = 0;
+#if defined(GTA2_PORT)
+    // Port: a full queue's new sample takes the last place's slot, and is ranked against every place before it
+    const u8 end = gPortFullQueueRanked && mSampleRequestQueuesStatus[mnActiveSampleQueue] == mnActiveSamples
+        ? mnActiveSamples - 1
+        : sample;
+    while (i < end)
+#else
     while (i < sample)
+#endif
     {
         if (masSamples[mnActiveSampleQueue][mabSampleQueueIndexTable[mnActiveSampleQueue][i]]
                 .mnCalculatedVolume > masSamples[mnActiveSampleQueue][sample].mnCalculatedVolume)
@@ -4154,7 +4294,7 @@ void sound_obj::AddDetailsToRequestedOrderList(u8 sample)
 MATCH_FUNC(0x41A9D0)
 void sound_obj::AddReleasingSounds()
 {
-    bool toProcess[16];
+    bool toProcess[SOUND_CHANNELS];
 
     const u8 queue = mnActiveSampleQueue == 0 ? 1 : 0;
 
@@ -4212,7 +4352,13 @@ void sound_obj::AddReleasingSounds()
                     --pSound.mReleasingVolumeDivider;
                     if (mVocals.mFifthFrameFlag)
                     {
+#if defined(GTA2_PORT)
+                        // Port: a player's death cry keeps the queue's first place to its end: a full mixer's louder
+                        // sounds would otherwise take its channel
+                        if (pSound.mReleasingVolumeModificator < 20 && !IsPortDeathCry(pSound))
+#else
                         if (pSound.mReleasingVolumeModificator < 20)
+#endif
                         {
                             ++pSound.mReleasingVolumeModificator;
                         }
@@ -4240,6 +4386,9 @@ void sound_obj::ProcessActiveQueues()
     f32 z;
     u8 i;
     u8 j;
+#if defined(GTA2_PORT)
+    sPortCryFrame++;
+#endif
 
     for (u8 idx = 0; idx < mnActiveSamples; idx++)
     {
@@ -4284,14 +4433,25 @@ void sound_obj::ProcessActiveQueues()
 
                     if (!bUsed)
                     {
+#if defined(GTA2_PORT)
+                        if (IsPortDeathCry(active) && gPortDeathCryHook)
+                        {
+                            gPortDeathCryHook("ended", static_cast<s32>(sPortCryFrame - sPortCryStart[j]), sPortCryLength[j], active);
+                        }
+#endif
                         sample.mbIsPlayingFinished = true;
                         active.mbIsPlayingFinished = true;
                         active.mSampIdx = 321;
                         active.mEntityIndex = 0;
                         continue;
                     }
+#if defined(GTA2_PORT)
+                    // Port: a rate of 0 gives 0, as in UpdateFramesToPlay.
+                    active.mFramesToPlay = sample.mRate ? mFramesPerSecond * gSampManager.GetSampleLength(active.mSampIdx) / sample.mRate : 0;
+#else
                     active.mFramesToPlay = mFramesPerSecond *
                         gSampManager.GetSampleLength(active.mSampIdx) / sample.mRate;
+#endif
                 }
                 else
                 {
@@ -4379,9 +4539,6 @@ void sound_obj::ProcessActiveQueues()
             }
 
             VecDiff(&sample.mObj, &position);
-#if defined(GTA2_PORT)
-            PortViewTurnSound(position.mX, position.mY);
-#endif
 
             if (mB3dSound)
             {
@@ -4413,6 +4570,17 @@ void sound_obj::ProcessActiveQueues()
         sound_0x68& active = mActiveSamples[j];
         if (active.mSampIdx != 321 && !active.mbIsBeingPlayed)
         {
+#if defined(GTA2_PORT)
+            if (IsPortDeathCry(active))
+            {
+                const s32 played = static_cast<s32>(sPortCryFrame - sPortCryStart[j]);
+                gPortSoundStats.cryCut += played + 2 < sPortCryLength[j];
+                if (gPortDeathCryHook)
+                {
+                    gPortDeathCryHook(played + 2 < sPortCryLength[j] ? "cut" : "ended", played, sPortCryLength[j], active);
+                }
+            }
+#endif
             if (mB3dSound)
             {
                 gSampManager.StopChannel3D(j);
@@ -4439,10 +4607,27 @@ void sound_obj::ProcessActiveQueues()
         for (j = 0; j < mnActiveSamples; j++)
         {
             sound_0x68& active = mActiveSamples[j];
+#if defined(GTA2_PORT)
+            if (active.mbIsBeingPlayed)
+            {
+                continue;
+            }
+            if (!InitSampleForType(&sample))
+            {
+                gPortSoundStats.refused++;
+                continue;
+            }
+            if (sample.mSampIdx >= 321)
+            {
+                gPortSoundStats.badSample++;
+                continue;
+            }
+#else
             if (active.mbIsBeingPlayed || !InitSampleForType(&sample) || sample.mSampIdx >= 321)
             {
                 continue;
             }
+#endif
 
             UpdateFramesToPlay(&sample);
 
@@ -4452,6 +4637,9 @@ void sound_obj::ProcessActiveQueues()
                 u32 samplesToPlay = sample.mLoopCount * gSampManager.GetSampleLength(sample.mSampIdx);
                 if (samplesPerFrame == 0)
                 {
+#if defined(GTA2_PORT)
+                    gPortSoundStats.noRate++;
+#endif
                     continue;
                 }
                 sample.mReleasingVolumeDivider = samplesToPlay / samplesPerFrame + 1;
@@ -4462,9 +4650,6 @@ void sound_obj::ProcessActiveQueues()
             if (!active.mbIs2D)
             {
                 VecDiff(&active.mObj, &position);
-#if defined(GTA2_PORT)
-                PortViewTurnSound(position.mX, position.mY);
-#endif
                 if (!mB3dSound)
                 {
                     active.mPan = ComputePan(active.mSoundIntensity, position.mX);
@@ -4515,9 +4700,26 @@ void sound_obj::ProcessActiveQueues()
             active.mbIsBeingPlayed = true;
             sample.mbIsBeingPlayed = true;
             sample.mVolumeChange = -1;
+#if defined(GTA2_PORT)
+            gPortSoundStats.started++;
+            if (IsPortDeathCry(active))
+            {
+                gPortSoundStats.cryStarted++;
+                sPortCryStart[j] = sPortCryFrame;
+                sPortCryLength[j] = active.mFramesToPlay;
+            }
+#endif
             break;
         }
     }
+#if defined(GTA2_PORT)
+    u32 busy = 0;
+    for (j = 0; j < mnActiveSamples; j++)
+    {
+        busy += mActiveSamples[j].mbIsBeingPlayed;
+    }
+    gPortSoundStats.busyMax = busy > gPortSoundStats.busyMax ? busy : gPortSoundStats.busyMax;
+#endif
 }
 
 MATCH_FUNC(0x41B490)
@@ -4525,6 +4727,14 @@ void sound_obj::UpdateFramesToPlay(sound_0x68* pObj)
 {
     if (pObj->mReleasingSoundFlag)
     {
+#if defined(GTA2_PORT)
+        // Port: a network client's queued sample can carry a rate of 0 (Industrial-6P), SIGFPE on x86; 0 as on arm64.
+        if (pObj->mLoopCount && pObj->mRate == 0)
+        {
+            pObj->mFramesToPlay = 0;
+            return;
+        }
+#endif
         if (pObj->mLoopCount)
         {
             pObj->mFramesToPlay = (static_cast<u32>(mFramesPerSecond) * gSampManager.GetSampleLength(pObj->mSampIdx)) /
@@ -5934,6 +6144,14 @@ void sound_obj::HandlePedVoiceEvent(Sound_Params* pParams)
     {
         samp = 59;
     }
+#if defined(GTA2_PORT)
+    // Port: a network game's player cries out at its death as the other peds do
+    else if (voice == 4 && gPortPlayersDeathCry)
+    {
+        PortPlayerDeathCry(pParams, pPed);
+        return;
+    }
+#endif
 
     if (voice == 26)
     {
@@ -6016,6 +6234,59 @@ void sound_obj::HandlePedVoiceEvent(Sound_Params* pParams)
         }
     }
 }
+
+#if defined(GTA2_PORT)
+// Port: a network game's players cry out at their death (gPortPlayersDeathCry) as the other peds do in HandlePedVoiceEvent,
+// first in the mixer's queue (a priority of 0) so that the shots and impacts around a kill never push it out
+void sound_obj::PortPlayerDeathCry(Sound_Params* pParams, const Ped* pPed)
+{
+    // Another player's cry over the gunfire around a kill; the local player's own as a ped's
+    const s32 volume = pPed && pPed->mPlayer && pPed->mPlayer != gGame_0x40->mLocalPlayer ? 55 : 35;
+    gPortSoundStats.cryAsked++;
+    if (!CalculateDistance(Fix16(81)))
+    {
+        gPortSoundStats.cryFar++;
+        if (gPortDeathCryHook)
+        {
+            gPortDeathCryHook("far", Fix16::SquareRoot(mDistSquared).ToInt(), 0, msQueueSample);
+        }
+        return;
+    }
+    if (!VolCalc(volume, Fix16(9), pParams->mbHasSolidAbove))
+    {
+        gPortSoundStats.crySilent++;
+        if (gPortDeathCryHook)
+        {
+            gPortDeathCryHook("vol0", msQueueSample.mDistance.ToInt(), 0, msQueueSample);
+        }
+        return;
+    }
+    msQueueSample.mSampIdx = manRandomTable[static_cast<u32>(msQueueSample.mEntityIndex) % 5] % 5 + 228;
+    msQueueSample.mSoundIntensity = Fix16(9);
+    msQueueSample.mnEmittingVolume = volume;
+    msQueueSample.mMaxDistance = 18;
+    msQueueSample.mRate =
+        gSampManager.GetPlayBackRate(msQueueSample.mSampIdx) + RandomDisplacement(msQueueSample.mSampIdx);
+    msQueueSample.mType = 20;
+    msQueueSample.mSpeedMultiplier = 0;
+    msQueueSample.mSampleIndex = kDeathCrySampleIndex;
+    msQueueSample.mReleasingSoundFlag = 1;
+    msQueueSample.mReleasingVolumeModificator = 0;
+    msQueueSample.mbIs2D = false;
+    msQueueSample.mLoopStart = 0;
+    msQueueSample.mLoopEnd = -1;
+    msQueueSample.mLoopCount = 1;
+    const u32 full = gPortSoundStats.queueFull[gPortSoundSide];
+    AddSampleToRequestedQueue();
+    gPortSoundStats.cryFull += gPortSoundStats.queueFull[gPortSoundSide] != full;
+    if (gPortDeathCryHook)
+    {
+        gPortDeathCryHook(gPortSoundStats.queueFull[gPortSoundSide] != full ? "full" : "queued",
+                          msQueueSample.mDistance.ToInt(), msQueueSample.mnVolume, msQueueSample);
+    }
+}
+
+#endif
 
 MATCH_FUNC(0x4236C0)
 EXPORT bool Cooldown()
@@ -6746,6 +7017,21 @@ void sound_obj::ProcessType7_Weapon(s32 idx)
     }
 }
 
+#if defined(GTA2_PORT)
+// A car of the car pool's list: the radio's last car may have gone since (or be the last game's)
+static bool IsLiveCar(const Car* pCar)
+{
+    for (const Car* c = gCar_BC_Pool ? gCar_BC_Pool->mPool.mpPrev : NULL; c; c = c->mpNext)
+    {
+        if (c == pCar)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+#endif
+
 MATCH_FUNC(0x57DD50)
 void sound_obj::ProcessType3_CopRadioAndMusic()
 {
@@ -6825,7 +7111,13 @@ void sound_obj::ProcessType3_CopRadioAndMusic()
     mbInRadioCar = 0;
     if (mbWasInRadioCar == 1)
     {
+#if defined(GTA2_PORT)
+        // Port: 101 and 102 (the police scanner, none) aren't emitters: the original read past mRadioEmitters. And
+        // the car must still be one: a network client's last car can be the last game's, its memory since reused
+        if (sLastPlayerCar && mActiveEmitterIdx[0] < GTA2_COUNTOF(mRadioEmitters) && IsLiveCar(sLastPlayerCar))
+#else
         if (sLastPlayerCar)
+#endif
         {
             sLastPlayerCar->mEmitterStatus = mRadioEmitters[mActiveEmitterIdx[0]].mStationIdx;
         }
@@ -6872,6 +7164,14 @@ void sound_obj::HandleVocalStreamSwitching(char_type bFastForward)
             gSampManager.CloseVocalStream(0);
             return;
         }
+#if defined(GTA2_PORT)
+        // Port: the police scanner (101) has no emitter to resume from (mRadioEmitters has 5)
+        if (mActiveEmitterIdx[0] >= GTA2_COUNTOF(mRadioEmitters))
+        {
+            pos = 0;
+        }
+        else
+#endif
         pos = static_cast<u32>(mRadioEmitters[mActiveEmitterIdx[0]].mElapsedFrames) * 1000 / mFramesPerSecond + mRadioEmitters[mActiveEmitterIdx[0]].mPosMs;
         if (pos > length)
         {
@@ -6957,6 +7257,14 @@ void sound_obj::HandleVocalStreamSwitching(char_type bFastForward)
     length = gSampManager.GetVocalLengthMs(0);
     if (length > 0)
     {
+#if defined(GTA2_PORT)
+        // Port: the police scanner (101) has no emitter to resume from (mRadioEmitters has 5)
+        if (mActiveEmitterIdx[0] >= GTA2_COUNTOF(mRadioEmitters))
+        {
+            pos = 0;
+        }
+        else
+#endif
         pos = static_cast<u32>(mRadioEmitters[mActiveEmitterIdx[0]].mElapsedFrames) * 1000 / mFramesPerSecond + mRadioEmitters[mActiveEmitterIdx[0]].mPosMs;
         if (pos > length)
         {
@@ -7076,6 +7384,10 @@ void sound_obj::UpdateCarRadioAudio()
             if (mMainVariant == 0)
             {
                 u32 tune_rate = gSampManager.GetPlayBackRate(138);
+#if defined(GTA2_PORT)
+                // Port: no emitter while the police scanner or none plays (mRadioEmitters has 5)
+                if (mActiveEmitterIdx[0] < GTA2_COUNTOF(mRadioEmitters))
+#endif
                 tune_rate += (tune_rate >> 6) * mRadioEmitters[mActiveEmitterIdx[0]].mStationIdx;
                 if (tune_rate > static_cast<u32>(gCarRadioTuneRate + 90))
                 {
@@ -7312,6 +7624,11 @@ void sound_obj::InitMusicAndCopRadio()
             mRadioEmitters[i].mPosMs = 0;
         }
         mbWasInRadioCar = 0;
+#if defined(GTA2_PORT)
+        // Port: a game that ends in a car leaves this at 1, and the next game's first tick writes through
+        // ProcessType3_CopRadioAndMusic's sLastPlayerCar into the freed car pool (ASan heap-use-after-free).
+        mbInRadioCar = 0;
+#endif
         mActiveEmitterIdx[1] = 1;
         mActiveEmitterIdx[0] = 1;
         mRadioStationChangeMode = 0;

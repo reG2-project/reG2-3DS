@@ -1,4 +1,5 @@
 #include "minimap.hpp"
+#include "../src/explored.hpp"
 #include "c3d_renderer.hpp"
 #include "minimap_assets.h"
 #include "minimap_game.hpp"
@@ -60,6 +61,11 @@ RTexture* sEdges;
 RTexture* sFill;
 RTexture* sAtlas;
 RTexture* sSprites;
+// Black over the cells never explored (A8, a texel per PortExplored cell), as the PC's MAP darkens them.
+RTexture* sShade;
+u8 sShadeBits[PortExplored::kBytes];
+u32 sShadeVersion;
+const u8 kUnexploredShade = 173; // 0.68, the PC MAP's
 // At half size, as the bottom screen draws the HUD, but the pips at full size to be seen on the map.
 SpriteRect sArrows[MinimapGame::kMaxArrow + 1];
 SpriteRect sIcons[MinimapGame::kMaxArrow + 1];
@@ -181,6 +187,32 @@ void BuildEdges(C3DRenderer& renderer)
         }
     }
     renderer.UploadTexture(sEdges, kMapSize, kMapSize, &texels[0], RMIP_NONE, RTX_KNOWN | RTX_4444);
+}
+
+// From PortExplored's bits, when they differ from those it was built from.
+void BuildShade(C3DRenderer& renderer)
+{
+    using namespace PortExplored;
+    if (sShadeVersion && !memcmp(sShadeBits, Bits(), kBytes))
+    {
+        return;
+    }
+    u8* pAlpha = static_cast<u8*>(renderer.LockTiled(sShade, kCells, true));
+    if (!pAlpha)
+    {
+        return;
+    }
+    memcpy(sShadeBits, Bits(), kBytes);
+    for (s32 y = 0; y < kCells; y++)
+    {
+        for (s32 x = 0; x < kCells; x++)
+        {
+            const bool explored = (sShadeBits[(y * kCells + x) / 8] >> (x % 8)) & 1;
+            pAlpha[TiledIndex(x, y, kCells)] = explored ? 0 : kUnexploredShade;
+        }
+    }
+    renderer.UnlockTiled(sShade);
+    sShadeVersion++;
 }
 
 // The light tint over the territory the player is in (A8, drawn in the gang's colour).
@@ -602,7 +634,7 @@ void SpriteTurned(RVertex* pOut, f32 x, f32 y, const SpriteRect& r, f32 ux, f32 
 // cross. Outside: a phone is the game's own arrow towards it on the map's edge, with its pip; a territory or a save
 // point, its icon on the edge. Quarter block (0, 0) lands on (ox, oy), k pixels per quarter block; the edge's marks
 // are on the rays from (cx, cy).
-void DrawMarks(HudTheme::Sink& sink, s32 hx0, s32 hy0, s32 hx1, s32 hy1, f32 ox, f32 oy, f32 k, f32 cx, f32 cy)
+void DrawMarks(HudTheme::Sink& sink, s32 hx0, s32 hy0, s32 hx1, s32 hy1, f32 ox, f32 oy, f32 k, f32 cx, f32 cy, bool city)
 {
     HudTheme::Quad quads[kMaxMarks];
     RVertex tris[kMaxMarks * 12];
@@ -615,6 +647,14 @@ void DrawMarks(HudTheme::Sink& sink, s32 hx0, s32 hy0, s32 hx1, s32 hy1, f32 ox,
         const SpriteRect& arrow = sArrows[m.arrow <= MinimapGame::kMaxArrow ? m.arrow : 0];
         const SpriteRect& icon = m.kind == MinimapGame::kSavePoint ? sCross : sIcons[m.arrow <= MinimapGame::kMaxArrow ? m.arrow : 0];
         const bool mission = m.kind == MinimapGame::kMissionPhone;
+        // As the PC's maps: a territory once explored, a phone on the city map too (the minimap's follow the game's
+        // arrows), a save point always.
+        const bool found = m.kind == MinimapGame::kSavePoint || (m.kind != MinimapGame::kTerritory && !city) ||
+                           PortExplored::IsExplored(m.x4 * 0.25f, m.y4 * 0.25f);
+        if (!found)
+        {
+            continue;
+        }
         if (x < x0 || x > x1 || y < y0 || y > y1)
         {
             // Along the ray from (cx, cy), onto the inner edge.
@@ -672,10 +712,18 @@ void DrawGround(HudTheme::Sink& sink, s32 hx0, s32 hy0, s32 hx1, s32 hy1, s32 le
                 q.rgba[i] = sFillRgba;
             }
             sink.DrawQuads(&q, 1, sFill, RS_BLEND_ALPHA | C3DRenderer::kStateNearest);
+        }
+        if (sShadeVersion)
+        {
             for (s32 i = 0; i < 4; i++)
             {
-                q.rgba[i] = 0xFFFFFFFFu;
+                q.rgba[i] = 0xFF000000u;
             }
+            sink.DrawQuads(&q, 1, sShade, RS_BLEND_ALPHA | C3DRenderer::kStateNearest);
+        }
+        for (s32 i = 0; i < 4; i++)
+        {
+            q.rgba[i] = 0xFFFFFFFFu;
         }
         sink.DrawQuads(&q, 1, sEdges, RS_BLEND_ALPHA | C3DRenderer::kStateNearest);
     }
@@ -740,6 +788,7 @@ u32 Update(C3DRenderer& renderer)
             sEdges = renderer.CreateTexture();
             sFill = renderer.CreateTexture();
             sSprites = renderer.CreateTexture();
+            sShade = renderer.CreateTexture();
             BuildAtlas(renderer);
         }
         sCity = city;
@@ -765,6 +814,7 @@ u32 Update(C3DRenderer& renderer)
         sFillGang = sView.gang;
         BuildFill(renderer);
     }
+    BuildShade(renderer);
     sFillRgba = sView.gang ? MinimapGame::ArrowColour(sView.arrows[sView.gang - 1]) : 0;
     sGangLampRgba = sView.gang ? Lit(sFillRgba) : 0;
     sHostileLampRgba = !sView.gang ? 0 : sView.hostile ? sRedRgba : sGreenRgba;
@@ -779,6 +829,7 @@ u32 Update(C3DRenderer& renderer)
     mix(sEdgeSig);
     mix((u32)sView.gang);
     mix((u32)sView.hostile);
+    mix(sShadeVersion);
     for (s32 i = 0; i < sView.markCount; i++)
     {
         mix((u32)sView.marks[i].x4);
@@ -802,7 +853,7 @@ void Draw(C3DRenderer&, HudTheme::Sink& sink, const HudTheme::Rect& frame)
     shade[1] = MakeQuad((f32)hx0, (f32)hy0, (f32)(hx0 + 5), (f32)hy1, 0, 0, 0, 0, dark);
     shade[1].rgba[1] = shade[1].rgba[2] = clear;
     sink.DrawQuads(shade, 2, 0, RS_NO_TEXTURE | RS_BLEND_ALPHA);
-    DrawMarks(sink, hx0, hy0, hx1, hy1, (f32)(cx - sView.px4), (f32)(cy - sView.py4), 1.0f, (f32)cx, (f32)cy);
+    DrawMarks(sink, hx0, hy0, hx1, hy1, (f32)(cx - sView.px4), (f32)(cy - sView.py4), 1.0f, (f32)cx, (f32)cy, false);
     DrawArrow(sink, (f32)cx, (f32)cy, sView.heading);
     DrawFrame(sink, frame);
     // The lamps lit over the frame's dark ones, outside any territory left dark.
@@ -892,7 +943,7 @@ void DrawPause(C3DRenderer&, HudTheme::Sink& sink)
     const s32 left = PanLeft(), top = PanTop(), zoom = kZooms[sZoom];
     const f32 k = zoom * 0.25f;
     DrawGround(sink, 0, 0, kScreenW, kScreenH, left, top, zoom);
-    DrawMarks(sink, 0, 0, kScreenW, kScreenH, (f32)left, (f32)top, k, kScreenW * 0.5f, kScreenH * 0.5f);
+    DrawMarks(sink, 0, 0, kScreenW, kScreenH, (f32)left, (f32)top, k, kScreenW * 0.5f, kScreenH * 0.5f, true);
     DrawArrow(sink, left + sView.px4 * k, top + sView.py4 * k, sView.heading);
     DrawButton(sink, kZoomIn, sPlus, sZoom + 1 < kZoomCount, sTouch == kZoomInHeld);
     DrawButton(sink, kZoomOut, sMinus, sZoom > 0, sTouch == kZoomOutHeld);
@@ -905,7 +956,9 @@ void Shutdown(C3DRenderer& renderer)
     renderer.FreeTexture(sFill);
     renderer.FreeTexture(sAtlas);
     renderer.FreeTexture(sSprites);
-    sMap = sEdges = sFill = sAtlas = sSprites = 0;
+    renderer.FreeTexture(sShade);
+    sMap = sEdges = sFill = sAtlas = sSprites = sShade = 0;
+    sShadeVersion = 0;
     sCity = 0;
     sMapOk = false;
     sEdgeSig = 0;

@@ -87,7 +87,12 @@ struct car_rng_list
 class CarThreadTrigger
 {
   public:
+#if defined(GTA2_PORT_64BIT)
+    // Port: 64-bit, a script command pointer kept in an integer, at full width (port/docs/64bit.md).
+    intptr_t mpScriptCmd;
+#else
     s32 mpScriptCmd; // 0x0
+#endif
     Object* mO2C; // 0x4
     s32 mType; // 0x8
     s32 mAction; // 0xC

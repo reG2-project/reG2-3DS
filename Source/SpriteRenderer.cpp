@@ -3,9 +3,6 @@
 #include "enums.hpp"
 #include "error.hpp"
 #include "sprite.hpp"
-#if defined(GTA2_PORT)
-#include "../port/src/view.hpp"
-#endif
 
 // Forward declarations: the functions below are in address order
 EXPORT s32 get_rdtsc();
@@ -35,7 +32,22 @@ void SpriteRenderer::DisplayAdd(Sprite* pSprite)
     const s32 rdtsc = get_rdtsc();
     if (pSprite->mZpos >= kFpOne_67B434)
     {
+#if defined(GTA2_PORT)
+        // Port: a sprite's layer outside mLayers (z of 8 and up, or so high its char wraps: a car thrown off a roof, a
+        // network game's state), read out of bounds by the original too, is the nearest one.
+        s32 layer = pSprite->ComputeZLayer();
+        if (layer > k_num_layers - 1)
+        {
+            layer = k_num_layers - 1;
+        }
+        else if (layer < 0)
+        {
+            layer = 0;
+        }
+        mLayers[layer]->AddSprite(pSprite);
+#else
         mLayers[pSprite->ComputeZLayer()]->AddSprite(pSprite);
+#endif
     }
     gDisplayAdd += get_rdtsc() - rdtsc;
 }
@@ -44,13 +56,7 @@ MATCH_FUNC(0x495560)
 void SpriteRenderer::Draw(s32 layer)
 {
     const s32 rdtsc = get_rdtsc();
-#if defined(GTA2_PORT)
-    PortView::SetTurn(PortView::kSprites);
     mLayers[layer - 1]->Draw();
-    PortView::SetTurn(PortView::kWorld);
-#else
-    mLayers[layer - 1]->Draw();
-#endif
     gDisplayDraw += get_rdtsc() - rdtsc;
 }
 

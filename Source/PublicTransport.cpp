@@ -12,6 +12,9 @@
 #include "Object_5C.hpp"
 #include "Player.hpp"
 #include "SpriteGrid.hpp"
+#if defined(GTA2_PORT)
+#include "../port/src/net_hooks.hpp"
+#endif
 
 DEFINE_GLOBAL(PublicTransport*, gPublicTransport_181C, 0x6FF1D4);
 DEFINE_GLOBAL(TrainStationList, gTrainStationList, 0x6FEE68);
@@ -405,6 +408,12 @@ void Train::UpdatePassengerAI()
                                 if ((*ppWagon)->IsStoppedWithPavementAtDoor(gTargetCarDoor) && this->mPassengerCount > 0)
                                 {
                                     Ped* pPassenger = gPedManager->SpawnTrainLeaver();
+#if defined(GTA2_PORT)
+                                    if (!pPassenger)
+                                    {
+                                        break; // a full ped pool
+                                    }
+#endif
                                     pPassenger->mCar = *ppWagon;
                                     pPassenger->SetObjective(objectives_enum::leave_train_38);
                                     Ped_List* pLink = &pPassenger->mCar->mPassengersList;
@@ -431,6 +440,9 @@ void Train::UpdatePassengerAI()
                     if (this->mCarriages[0]->mPassengersList.HasNoPeds())
                     {
                         if (this->mPassengerCount > 6 || !this->mIsHijacked)
+#if defined(GTA2_PORT)
+                        if (PortRoomForPeds(1 + kPortAmbientPedReserve, false, "a bus passenger"))
+#endif
                         {
                             Ped* pPassenger = gPedManager->SpawnTrainLeaver();
                             pPassenger->mCar = this->mCarriages[0];
@@ -867,6 +879,10 @@ void PublicTransport::SetupTrainAndBusStops()
     char_type track_name[8];
     sBusSpawned = false;
     sBusSpawnDelay = 0;
+#if defined(GTA2_PORT)
+    // Port: the count only grows, so GetBusStopOnScreen reads past mStations (reG2 QA: crash after about 10 level loads).
+    sStationCount = 0;
+#endif
     if (!bSkip_trains)
     {
         for (u8 track_idx = 0; track_idx < 5; track_idx++)
@@ -1205,7 +1221,12 @@ void PublicTransport::BusesService()
 {
     Car* pBusCar;
 
+#if defined(GTA2_PORT)
+    // Port: a network client's bus is the server's, a car of the snapshots
+    if (!bSkip_buses && !gPortNoOwnBus)
+#else
     if (!bSkip_buses)
+#endif
     {
         if (sBusSpawnDelay || sBusSpawned || !gCarManager_6C->CanAllocateCarOfKind(car_kind::recycled_1))
         {

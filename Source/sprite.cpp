@@ -29,12 +29,17 @@
 #include "winmain.hpp" // for gLighting
 #include "block_face.hpp"
 #if defined(GTA2_PORT)
+// Port: SHADOWS SOFT, the day and night cycle, TWIN STICK's strafe legs and HEAT HAZE's flames.
+#include "../port/src/heat_haze.hpp"
 #include "../port/src/shadows.hpp"
+#include "Object_3C_Pool.hpp"
 #include "../port/src/day_night.hpp"
+#include "../port/src/twin_stick.hpp"
+#include "../port/src/net_hooks.hpp" // the network game's hooks (port/docs/netcode.md)
 #endif
 
 // Forward declarations: the functions below are in address order
-EXPORT void __stdcall ProjectOntoAxis(const Fix16& xpos1, const Fix16& ypos1, const Ang16& angle, Fix16& xpos2, Fix16& ypos2, Fix16& outX, Fix16& outY);
+EXPORT void __stdcall ProjectOntoAxis(PORT_CONST Fix16& xpos1, PORT_CONST Fix16& ypos1, PORT_CONST Ang16& angle, Fix16& xpos2, Fix16& ypos2, Fix16& outX, Fix16& outY);
 static inline void ProjectToScreen_5A5690(Fix16 x, Fix16 y, Fix16 z, Fix16* pOut1, Fix16* pOut2);
 EXTERN_GLOBAL(u16, gDebugColour);
 
@@ -428,7 +433,7 @@ s16 DamageAreaFlags::GetOrBuildDamageMask(u16& sprite_idx, u8& bRet, const u16& 
 }
 
 MATCH_FUNC(0x4F76A0)
-EXPORT bool __stdcall ComputeScanlineIntersectionY(const Fix16& minX, Fix16& minY, const Fix16& scanLineY, Fix16_Point& p0, Fix16_Point& p1)
+EXPORT bool __stdcall ComputeScanlineIntersectionY(PORT_CONST Fix16& minX, Fix16& minY, PORT_CONST Fix16& scanLineY, Fix16_Point& p0, Fix16_Point& p1)
 {
     // Raw compares: with Fix16 operators VC6 runs out of inline budget and calls the Fix16_Point ctor
     // out of line. The out-of-line Sub gives the original's EH frame for pd. Remaining diff: the
@@ -464,7 +469,7 @@ EXPORT bool __stdcall ComputeScanlineIntersectionY(const Fix16& minX, Fix16& min
 }
 
 MATCH_FUNC(0x4F77D0)
-EXPORT bool __stdcall ComputeScanlineIntersectionX(const Fix16& minX, Fix16& minY, const Fix16& scanLineX, Fix16_Point& p0, Fix16_Point& p1)
+EXPORT bool __stdcall ComputeScanlineIntersectionX(PORT_CONST Fix16& minX, Fix16& minY, PORT_CONST Fix16& scanLineX, Fix16_Point& p0, Fix16_Point& p1)
 {
     // Same shape as ComputeScanlineIntersectionY, same leftover diff.
     Fix16_Point pd;
@@ -598,6 +603,12 @@ MATCH_FUNC(0x59e2e0)
 void Sprite::CopyCollisionShapeToVisual(void)
 {
     EnsureVisualShape();
+#if defined(GTA2_PORT)
+    if (!mpVisualShape)
+    {
+        return;
+    }
+#endif
     memcpy(mpVisualShape, mpCollisionShape, sizeof(SpriteShape));
 }
 
@@ -636,6 +647,12 @@ MATCH_FUNC(0x59e390)
 bool Sprite::ShrinkSprite(Fix16 xoff, Fix16 yoff, s32 bShrinkCollisionShape)
 {
     EnsureVisualShape();
+#if defined(GTA2_PORT)
+    if (!mpVisualShape)
+    {
+        return false;
+    }
+#endif
 
     Fix16 w_val;
     Fix16 h_val;
@@ -686,6 +703,12 @@ MATCH_FUNC(0x59e4c0)
 void Sprite::ApplyScaleToDimensions(Fix16 scale, s32 bScaleCollisionShape)
 {
     Sprite::EnsureVisualShape();
+#if defined(GTA2_PORT)
+    if (!mpVisualShape)
+    {
+        return;
+    }
+#endif
 
     mpVisualShape->ScaleWidthHeight(scale);
 
@@ -748,6 +771,12 @@ void Sprite::InvalidateZColAndBBoxes()
     {
         mpVisualShape->mBboxUpToDate = false;
     }
+#if defined(GTA2_PORT)
+    if (gPortSpriteMovedHook)
+    {
+        gPortSpriteMovedHook(this);
+    }
+#endif
 }
 
 static inline void __stdcall DrawTextScaled_4BA2C0(const wchar_t* pStr, Fix16 x, Fix16 y, u16 font)
@@ -877,9 +906,9 @@ void Sprite::SetDefaultDrawLayerBySpriteType()
 }
 
 // RotateAndTranslatePoint with the out-of-line Fix16 operator copies
-static inline void __stdcall RotateAndTranslatePoint_ool_42A720(const Fix16& pInX,
-                                                                const Fix16& pInY,
-                                                                const Ang16& pRotAng,
+static inline void __stdcall RotateAndTranslatePoint_ool_42A720(PORT_CONST Fix16& pInX,
+                                                                PORT_CONST Fix16& pInY,
+                                                                PORT_CONST Ang16& pRotAng,
                                                                 Fix16& pTransX,
                                                                 Fix16& pTransY,
                                                                 Fix16& pRotTransX,
@@ -959,7 +988,7 @@ s16 Sprite::GetTruePalette() const
 // inline expansions: the unary minus is the out-of-line copy (Negated)
 static inline void __stdcall RotateAndTranslatePoint_NegOOL_42A720(Fix16& pInX,
                                                                   Fix16& pInY,
-                                                                  const Ang16& pRotAng,
+                                                                  PORT_CONST Ang16& pRotAng,
                                                                   Fix16& pTransX,
                                                                   Fix16& pTransY,
                                                                   Fix16& pRotTransX,
@@ -1100,6 +1129,12 @@ void Sprite::Draw()
     u32 car_flags;
 
     Sprite::EnsureVisualShape();
+#if defined(GTA2_PORT)
+    if (!mpVisualShape)
+    {
+        return; // not drawn this frame
+    }
+#endif
     if (mZoom != 0)
     {
         sprite_idx = gGtx_0x106C->mSpriteIndexCount - 1;
@@ -1153,6 +1188,7 @@ void Sprite::Draw()
         }
         car_flags = pCar->mDamagedAreas.GetRaw();
 #if defined(GTA2_PORT)
+        // Port: the DAY-NIGHT CYCLE, by day cars keep their lights in their sprite, as at NOON.
         if (PortDayNight::Lit())
 #else
         if (gLighting)
@@ -1202,12 +1238,20 @@ void Sprite::Draw()
                 {
                     return;
                 }
+#if defined(GTA2_PORT)
+                // Port: a player's body waiting at its restart zone during the death countdown is not drawn
+                if (pPed->mPlayer->IsWaitingToRespawn(pPed))
+                {
+                    return;
+                }
+#endif
             }
         }
     }
 
     if (Sprite::CastsShadow()
 #if defined(GTA2_PORT)
+        // Port: SHADOWS SOFT casts the shadow on the ground under the sprite instead of offsetting it.
         && !PortShadows::Draw(this, pTexture)
 #endif
     )
@@ -1221,7 +1265,8 @@ void Sprite::Draw()
         memcpy(&pShadowVerts[3], &gSpriteVerts[3], sizeof(Vert));
 
 #if defined(GTA2_PORT)
-        // A screen offset in the original: the zoom setting scales it with the view.
+        // Port: the original's offset is 5 layout pixels; here at the screen's scale without HUD SCALE, and CAMERA
+        // ZOOM scales it with the view.
         f32 shadow_offset = (PortCameraZoom(PortScreenUiScale()) * 5).ToFloat();
 #else
         f32 shadow_offset = (gViewCamera->mUiScale * 5).ToFloat();
@@ -1241,12 +1286,26 @@ void Sprite::Draw()
         pShadowVerts[2].y += shadow_offset;
         pShadowVerts[3].y += shadow_offset;
 
+#if defined(GTA2_PORT)
+        // Port: TWIN STICK, the shadow of the player's walk with the legs toward the move.
+        if (!PortTwinStick::DrawLegs(this, pTexture, 8576, pShadowVerts, 4))
+#endif
         pgbh_DrawQuad(8576, pTexture, pShadowVerts, 255);
     }
 
+#if defined(GTA2_PORT)
+    // Port: HEAT HAZE, a flame also goes into the heat mask.
+    PortHeatHaze::HeatSprite(this);
+    // Port: TWIN STICK strafe legs, the player's walk drawn with the legs toward the move and the torso at the aim.
+    if (!PortTwinStick::DrawLegs(this, pTexture, Sprite::ComputeDrawFlags(), gSpriteVerts, 8))
+#endif
     pgbh_DrawQuad(Sprite::ComputeDrawFlags(), pTexture, gSpriteVerts, 255);
+#if defined(GTA2_PORT)
+    PortHeatHaze::HeatSprite(NULL);
+#endif
 
 #if defined(GTA2_PORT)
+    // Port: the DAY-NIGHT CYCLE, no car lights by day.
     if (pCar && PortDayNight::Lit())
 #else
     if (pCar && gLighting)
@@ -1301,7 +1360,21 @@ void Sprite::EnsureVisualShape()
 {
     if (this->mpVisualShape == NULL)
     {
+#if defined(GTA2_PORT)
+        // A freed sprite (id 0) still in a client's sprite grid gets none: its next PoolAllocate would drop it, a leak
+        if (mInstanceId == 0)
+        {
+            return;
+        }
+#endif
         this->mpVisualShape = gSpriteShapePool->Allocate();
+#if defined(GTA2_PORT)
+        if (!mpVisualShape)
+        {
+            PortPool::Skipped("a sprite's visual shape"); // its users go without (CopyCollisionShapeToVisual...)
+            return;
+        }
+#endif
 
         const u16 sprite_idx = GetTrueSpriteIdx();
         const sprite_index* pSpriteIndex = gGtx_0x106C->get_sprite_index(sprite_idx);
@@ -1896,6 +1969,12 @@ MATCH_FUNC(0x5a19c0)
 bool Sprite::IsStraddlingSlopeAndFlat()
 {
     EnsureVisualShape();
+#if defined(GTA2_PORT)
+    if (!mpVisualShape)
+    {
+        return true; // a skid mark then goes (CarPhysics::SpawnSkidSegment)
+    }
+#endif
 
     if (!mpVisualShape->mBboxUpToDate)
     {
@@ -1909,6 +1988,12 @@ MATCH_FUNC(0x5a1a60)
 char_type Sprite::CheckSlopeTopInFootprint()
 {
     EnsureVisualShape();
+#if defined(GTA2_PORT)
+    if (!mpVisualShape)
+    {
+        return 0;
+    }
+#endif
 
     SpriteShape* pShape = this->mpVisualShape;
 
@@ -2294,6 +2379,14 @@ void Sprite::ResolveCollisionWithCarPedOrObject()
         else if (pCurrent->GetType() == sprite_types_enum::ped_3)
         {
             Char* pChar = pCurrent->AsCharB4();
+#if defined(GTA2_PORT)
+            // Port: an autosave or checkpoint spawns the player where he was, maybe where the script parks a car as the
+            // level loads (a kill frenzy's tank): freeing his ped there left the game on a dangling player ped.
+            if (pChar->mpPed->PedTypeIs(ped_type::player_2))
+            {
+                continue;
+            }
+#endif
             pChar->mpPed->Deallocate();
         }
         else if (pCurrent->IsObject2CType())
@@ -2333,6 +2426,12 @@ void Sprite::PoolAllocate()
 MATCH_FUNC(0x5a3030)
 void Sprite::PoolDeallocate()
 {
+#if defined(GTA2_PORT)
+    if (gPortSpriteFreedHook)
+    {
+        gPortSpriteFreedHook(this);
+    }
+#endif
     FreeShapes();
     this->mInstanceId = 0;
     FreeSound();
@@ -2342,6 +2441,16 @@ MATCH_FUNC(0x5a3100)
 void Sprite::AttachSprite(Sprite* pSprite, Fix16 x, Fix16 y, Ang16 ang)
 {
     Object* pObject;
+#if defined(GTA2_PORT)
+    // A full pool: the sprite stays where it is, unattached, as its own object
+    const bool parentIsObject = mSpriteTypeEnum == sprite_types_enum::object_1 || mSpriteTypeEnum == sprite_types_enum::code_obj1_4 ||
+                                mSpriteTypeEnum == sprite_types_enum::map_obj_5;
+    if (!gAttachedSpritePool->mPool.PortRoom() || (parentIsObject && !mObject2CPtr->mObj3c && !gObject_3C_Pool->PortRoom()))
+    {
+        PortPool::Skipped("an attachment");
+        return;
+    }
+#endif
 
     switch (mSpriteTypeEnum)
     {
@@ -2646,7 +2755,7 @@ SpriteManager_8::SpriteManager_8()
 }
 
 MATCH_FUNC(0x5A5AA0)
-EXPORT void __stdcall ProjectOntoAxis(const Fix16& xpos1, const Fix16& ypos1, const Ang16& angle, Fix16& xpos2, Fix16& ypos2, Fix16& outX, Fix16& outY)
+EXPORT void __stdcall ProjectOntoAxis(PORT_CONST Fix16& xpos1, PORT_CONST Fix16& ypos1, PORT_CONST Ang16& angle, Fix16& xpos2, Fix16& ypos2, Fix16& outX, Fix16& outY)
 {
     outX = (Ang16::cosine(angle) * (xpos1 - xpos2)) + (Ang16::sine(angle) * (ypos1 - ypos2));
     outY = (Ang16::sine(angle) * (xpos2 - xpos1)) + (Ang16::cosine(angle) * (ypos1 - ypos2));

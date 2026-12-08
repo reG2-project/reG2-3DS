@@ -36,6 +36,7 @@ struct Channel
 
 Channel sChannels[kChannels];
 bool sPaused;
+int sRefused;
 void (*sFeed)();
 Thread sThread;
 volatile bool sQuit;
@@ -77,6 +78,7 @@ int Acquire()
     {
         Clear(fading);
     }
+    sRefused += fading < 0;
     return fading;
 }
 
@@ -89,7 +91,8 @@ void Start(int ch, u16 format, float rate, float left, float right)
     ndspChnSetPaused(ch, sPaused);
 }
 
-// With GTA2_3DS_STATS, the share of the system core the feed takes, and the channels in use, every 5 s.
+// With GTA2_3DS_STATS, the share of the system core the feed takes, the channels in use and the sounds refused
+// for want of one, every 5 s.
 struct Stats
 {
     bool mOn = false;
@@ -122,12 +125,14 @@ void FeedThread(void*)
             }
             else if (t1 - sStats.mStart >= 5 * (u64)SYSCLOCK_ARM11)
             {
-                Log3DS_Printf("dsp: feed %.2f %% of the time (at most %.2f ms), voices %d at most\n",
-                              sStats.mBusy * 100.0 / (t1 - sStats.mStart), sStats.mMax * 1000.0 / SYSCLOCK_ARM11, sStats.mVoicesMax);
+                Log3DS_Printf("dsp: feed %.2f %% of the time (at most %.2f ms), voices %d at most, %d refused\n",
+                              sStats.mBusy * 100.0 / (t1 - sStats.mStart), sStats.mMax * 1000.0 / SYSCLOCK_ARM11, sStats.mVoicesMax,
+                              sRefused);
                 sStats.mStart = t1;
                 sStats.mBusy = 0;
                 sStats.mMax = 0;
                 sStats.mVoicesMax = 0;
+                sRefused = 0;
             }
         }
         svcSleepThread(kFeedPeriodNs);

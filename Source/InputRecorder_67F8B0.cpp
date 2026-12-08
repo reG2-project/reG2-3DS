@@ -15,6 +15,9 @@
 #include <time.h>
 #include "GameSession.hpp"
 #include "input_bits.hpp"
+#if defined(GTA2_PORT)
+#include "../port/src/net_hooks.hpp" // gPortServer
+#endif
 
 #define ATTRACT_COUNT 3
 
@@ -284,7 +287,12 @@ bool InputDevices::game_pads_init()
 MATCH_FUNC(0x498C00)
 void InputDevices::get_registry_controls()
 {
+#if defined(GTA2_PORT)
+    // Keep in step with kDefaultControls (port/src/menu.cpp) and kDefaultKeys (port/compat/src/pad.cpp).
+    LOCAL_STATIC_ARRAY_INIT(s32, sDefaultControls, 12, 0x61A9E4, DIK_UP COMMA DIK_DOWN COMMA DIK_LEFT COMMA DIK_RIGHT COMMA DIK_LCONTROL COMMA DIK_RETURN COMMA DIK_SPACE COMMA DIK_Z COMMA DIK_X COMMA DIK_C COMMA DIK_LMENU COMMA DIK_RSHIFT);
+#else
     LOCAL_STATIC_ARRAY_INIT(s32, sDefaultControls, 12, 0x61A9E4, DIK_UP COMMA DIK_DOWN COMMA DIK_LEFT COMMA DIK_RIGHT COMMA DIK_LCONTROL COMMA DIK_RETURN COMMA DIK_SPACE COMMA DIK_Z COMMA DIK_X COMMA DIK_TAB COMMA DIK_LMENU COMMA DIK_RSHIFT);
+#endif
     for (u32 i = 0; i < 12; ++i)
     {
         const u32 setting = gRegistry.Get_Control_Setting(i, sDefaultControls[i]);
@@ -348,12 +356,11 @@ void InputDevices::flush_keyboard_and_gamepad()
         gGamePadDevice->GetDeviceData(16, NULL, &sDeviceDataCount, 0);
     }
 #if defined(GTA2_PORT)
-    // The flushed events can hold key releases (after a focus loss, for one): the held keys are read back from the
-    // keyboard, since a stuck Alt drops every Enter, Space and Tab.
+    // Port: keys stuck after Alt+Tab. The flushed events can hold key releases, so the held keys are read back from
+    // the keyboard.
     BYTE keys[256];
     if (gKeyboardDevice && SUCCEEDED(gKeyboardDevice->GetDeviceState(sizeof(keys), keys)))
     {
-        SetAltKeyState(keys[DIK_LMENU]);
         for (s32 input = 0; input < 12; input++)
         {
             if (sControlDeviceType[input] == 0 && !(keys[sPlayerControlsBinding[input] & 0xFF] & 0x80))
@@ -452,12 +459,16 @@ void InputDevices::read_input_device(s32* input_bits, bool bApplyKeyboardControl
             {
                 SetAltKeyState(sKeyboardDeviceData.dwData);
             }
+#if !defined(GTA2_PORT)
+            // Port: Left Alt is SPECIAL 2 by default and must not block jump, enter and SPECIAL 1. Shortcuts the
+            // desktop takes (Alt+Tab) never reach SDL, and the compat layer drops Alt+Enter (port_IsAltEnter).
             else if ((sKeyboardDeviceData.dwOfs == DIK_SPACE || sKeyboardDeviceData.dwOfs == DIK_TAB ||
                       sKeyboardDeviceData.dwOfs == DIK_RETURN) &&
                      sAltKeyDown == 1)
             {
                 return;
             }
+#endif
 
             if (!gHud_2B00->IsInputKeyConsumed(sKeyboardDeviceData.dwOfs))
             {
@@ -862,11 +873,18 @@ void InputRecorder_67F8B0::LoadReplayHeader(bool bLoadDebug)
 MATCH_FUNC(0x4ce650)
 void InputRecorder_67F8B0::VerifyAttractFilesExist()
 {
+#if defined(GTA2_PORT)
+    // Port: a dedicated server never plays the attract mode, nor needs its replays
+    if (gPortServer)
+    {
+        return;
+    }
+#endif
     const AttractFile* pAttractFile = &attractFiles_62083C[0];
     for (s32 i = 0; i < ATTRACT_COUNT; i++)
     {
         struct _finddata_t fileInfo;
-        long hFind = _findfirst(pAttractFile->mPath, &fileInfo);
+        find_handle_t hFind = _findfirst(pAttractFile->mPath, &fileInfo);
         if (hFind == -1)
         {
             strcpy(gErrStr, pAttractFile->mPath);

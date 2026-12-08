@@ -33,6 +33,10 @@ EXTERN_GLOBAL(Fix16, kFpOneEighth_706CC8);
 #include "rng.hpp"
 #include "ScriptManager.hpp"
 #include "SpriteGrid.hpp"
+#if defined(GTA2_PORT)
+// Port: TWIN STICK shot leads.
+#include "../port/src/twin_stick.hpp"
+#endif
 
 DEFINE_GLOBAL_INIT(Fix16, kFP16Quarter_706CF4, Fix16(0x1000, 0), 0x706CF4);
 DEFINE_GLOBAL_INIT(Fix16, kFP16Two_706EC0, Fix16(2), 0x706EC0);
@@ -224,7 +228,7 @@ void Weapon::ApplyFastReload()
 
 // 9.6f 0x4CDA90
 MATCH_FUNC(0x5dcf60)
-Object* Weapon::spawn_bullet(s32 bullet_type, Fix16 xpos, Fix16 ypos, Fix16 zpos, Ang16 rot, const Fix16_Point& speed)
+Object* Weapon::spawn_bullet(s32 bullet_type, Fix16 xpos, Fix16 ypos, Fix16 zpos, Ang16 rot, PORT_CONST Fix16_Point& speed)
 {
     // probe_x/probe_y are assigned, not initialised: initialised, VC6 folds them into the call
     // arguments and computes y first
@@ -233,6 +237,13 @@ Object* Weapon::spawn_bullet(s32 bullet_type, Fix16 xpos, Fix16 ypos, Fix16 zpos
 
     Sprite* pProbeSprite = gObject_5C->mCollisionProbeSprite;
     Object* pNewBullet = gObject_5C->NewPhysicsObj(bullet_type, xpos, ypos, zpos, rot);
+#if defined(GTA2_PORT)
+    if (!pNewBullet)
+    {
+        sbAllowFlameSegment = false; // a full pool (CreateObject): no shot, as when blocked
+        return NULL;
+    }
+#endif
 
     probe_x = mpPed->get_cam_x() + (xpos - mpPed->get_cam_x()) / kFP16Two_706EC0;
     probe_y = mpPed->get_cam_y() + (ypos - mpPed->get_cam_y()) / kFP16Two_706EC0;
@@ -521,7 +532,12 @@ void Weapon::smg()
 
             point.RotateByAngle(mpPed->mGameObject->mSpritePtr->mRotation);
 
+#if defined(GTA2_PORT)
+            // Port: TWIN STICK, only the walk toward the aim leads (ShotLead): the bullet leaves the gun.
+            point = point.Add(PortTwinStick::ShotLead(mpPed->mGameObject));
+#else
             point = point.Add(mpPed->GetVelocityVector());
+#endif
 
             if (Weapon::spawn_bullet(objects::machine_gun_bullet_254,
                                      mpPed->get_cam_x() + point.x,
@@ -641,7 +657,12 @@ void Weapon::throwable(s32 obj_idx, s32 throw_strength, s32 throw_charge)
                         {
                             if (!mpPed->mGameObject->mFlagsBf.bReverseVelocity)
                             {
+#if defined(GTA2_PORT)
+                                // Port: TWIN STICK, the throw stays along the aim every way the player walks (ShotLead).
+                                vector = PortTwinStick::ShotLead(mpPed->mGameObject);
+#else
                                 vector = mpPed->GetVelocityVector();
+#endif
                                 pProjectile->SetMovementVector(vector);
                                 if (!vector.IsNull_420360())
                                 {
@@ -651,6 +672,9 @@ void Weapon::throwable(s32 obj_idx, s32 throw_strength, s32 throw_charge)
                             if (obj_idx == objects::moving_molotov_138)
                             {
                                 Object* pLightObj = gObject_5C->NewLight(94, 138, 2, 0xFF8000, 3, 255);
+#if defined(GTA2_PORT)
+                                if (pLightObj)
+#endif
                                 pProjectile->mSprite->AttachSprite(pLightObj->mSprite, 0, 0, kAngZero_707006);
                                 Object* pExplosionObj =
                                     gObject_5C->CreateExplosion(Fix16(113), Fix16(145), 2, kAngZero_707006, explosion_type::molotov_fire_5, mpPed->mId);
@@ -719,7 +743,7 @@ void Weapon::throwable(s32 obj_idx, s32 throw_strength, s32 throw_charge)
     }
 }
 
-EXPORT void __stdcall DrawElectricArc(Fix16_Point_POD start_pos, const Fix16_Point& end_pos, Fix16 z_pos);
+EXPORT void __stdcall DrawElectricArc(Fix16_Point_POD start_pos, PORT_CONST Fix16_Point& end_pos, Fix16 z_pos);
 
 // GetLength_41E260 with both Abs and the x multiply, the add and the square root out of line
 static inline Fix16 BeamLength_5DE4F0(Fix16_Point& d)
@@ -877,8 +901,11 @@ static inline Fix16 BeamLength_5DE910(Fix16_Point& d)
 // The EH state is 0xA at entry and never changes: 11 Fix16_Point locals, two of them unused
 // (likely the original's by-value start_pos is one of them). `d` is reused for the rest of the way and
 // `len` for the straight segment count, as the original's frame shows.
+#if defined(GTA2_PORT)
+#include "../port/src/rand/particle.hpp" // the arc's kinks, on the particles' stream in a network game (port/docs/netcode.md)
+#endif
 MATCH_FUNC(0x5de910)
-void __stdcall DrawElectricArc(Fix16_Point_POD start_pos, const Fix16_Point& end_pos, Fix16 z_pos)
+void __stdcall DrawElectricArc(Fix16_Point_POD start_pos, PORT_CONST Fix16_Point& end_pos, Fix16 z_pos)
 {
     Fix16_Point d;
     Fix16_Point start;
@@ -970,10 +997,13 @@ void __stdcall DrawElectricArc(Fix16_Point_POD start_pos, const Fix16_Point& end
         }
     }
 }
+#if defined(GTA2_PORT)
+#undef gRng
+#endif
 
 // MaxAbsDistance as ShockPedsAroundSprite inlines it: past the inline budget, Max is the named out-of-line copy
 // Max_44E540 (the Abs calls and the y subtraction go out of line by themselves)
-static inline Fix16 MaxAbsDistance_5DF270(const Fix16& x1, const Fix16& y1, Fix16& x2, Fix16& y2)
+static inline Fix16 MaxAbsDistance_5DF270(PORT_CONST Fix16& x1, PORT_CONST Fix16& y1, Fix16& x2, Fix16& y2)
 {
     Fix16 diff_x;
     diff_x = x2 - x1;
@@ -1725,6 +1755,12 @@ void Weapon::car_mine()
     if (gMap_0x370->CanPlaceOilOrMine(p.x, p.y, z_low, z_high, &newZ))
     {
         Object* pMine = gObject_5C->NewPhysicsObj(objects::mine_10, p.x, p.y, newZ, pCarSprite->mRotation);
+#if defined(GTA2_PORT)
+        if (!pMine)
+        {
+            return; // a full pool (CreateObject): no mine, no ammo used
+        }
+#endif
         pMine->SetDamageOwner(mpPed->mPedRefIdx);
 
         decrement_ammo();

@@ -32,8 +32,9 @@ class C3DRenderer : public IRenderer
     void SetSmoothMagnify(bool) {}
     s32 LogicalWidth() const { return mLogicalW; }
     s32 LogicalHeight() const { return mLogicalH; }
-    s32 TargetWidth() const { return mLogicalW; }
-    s32 TargetHeight() const { return mLogicalH; }
+    // The logical frame's size in the top screen's pixels, as it is fitted there.
+    s32 TargetWidth() const;
+    s32 TargetHeight() const;
 
     void Clear(u8 r, u8 g, u8 b, s32 left, s32 top, s32 right, s32 bottom);
     // The game's 16-bit CPU surface (RGB565); pixels equal to key are left out.
@@ -48,6 +49,11 @@ class C3DRenderer : public IRenderer
     void SetSampleShift(f32) {}
     void SetOptions(const RenderOptions& options) { mOptions = options; }
     s32 MaxSamples() const { return 0; }
+    // citro3d keeps its textures: nothing to restore after a context loss.
+    void RestoreTextures() {}
+    // A movie frame alone, in place of a game frame (VidSystem::ShowImage): RGBA rows, fitted in the logical frame.
+    void PresentImage(const u8* pRgba, s32 width, s32 height, s32 drawableW, s32 drawableH);
+    void ReadPresented(std::vector<u8>& out, s32 drawableW, s32 drawableH) { out.assign((size_t)drawableW * drawableH * 4, 0); }
 
     RTexture* CreateTexture() override;
     void UploadTexture(RTexture* pTex, s32 width, s32 height, const u32* pRgba, RMipmaps mipmaps, u32 texels = 0) override;

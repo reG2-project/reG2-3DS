@@ -154,6 +154,10 @@ unsigned long long GLWindowFlags()
     return 0;
 }
 
+void SetGLWindowAttributes()
+{
+}
+
 IGLContext* CreateGLContext(SDL_Window*, const char** ppError)
 {
     if (gTarget)

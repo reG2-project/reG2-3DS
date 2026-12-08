@@ -1,6 +1,7 @@
 // Test tools driven by environment variables, for runs nobody watches:
 //   GTA2_INPUT=<frame>:<key>[:<frames held>],...   SDL key names ("Return", "Down", "Escape", "A"),
-//                                                   "Alt+" for the Alt modifier ("Alt+Return"),
+//                                                   "Alt+" or "Shift+" for a modifier ("Alt+Return"),
+//                                                   "Comma" for the "," key,
 //                                                   "pad.<button>" or "pad.<axis>+/-" for a virtual
 //                                                   gamepad ("pad.a", "pad.dpup", "pad.leftx-", or
 //                                                   "pad.rightx=0.5" for part of an axis' range;
@@ -16,6 +17,8 @@
 //   GTA2_TEST_WANTED=<frame>:<stars>                 the player's wanted level kept at least that high from then on
 //   GTA2_TEST_TRAIN=<frame>[:<steps>[:<train>]]     the player into the city's first train (or that one) at its
 //                                                   next stop, quit after that many steps riding
+//   GTA2_TEST_PAD=<vendor>:<product>                the virtual gamepads' USB ids in hex, for a make's
+//                                                   type and button labels ("54c:ce6" a DualSense)
 // Frames count Vid_FlipBuffers calls, but logic steps while the game runs (port_FrameCount), so the same
 // script presses the same keys on the same game step at any frame rate.
 #include "port_platform.hpp"
@@ -53,6 +56,16 @@ void AttachPad(int pad)
     desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
     desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
     desc.name = pad ? "GTA2 test pad 2" : "GTA2 test pad";
+    unsigned vendor = 0;
+    unsigned product = 0;
+    if (const char* pIds = getenv("GTA2_TEST_PAD"))
+    {
+        if (sscanf(pIds, "%x:%x", &vendor, &product) == 2)
+        {
+            desc.vendor_id = static_cast<Uint16>(vendor);
+            desc.product_id = static_cast<Uint16>(product);
+        }
+    }
     SDL_setenv_unsafe("GTA2_GAMEPAD", "GTA2 test pad", 1);
     const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
     sPads[pad] = id ? SDL_OpenJoystick(id) : NULL;
@@ -152,6 +165,11 @@ void Load()
             mod = SDL_KMOD_LALT;
             key = key.substr(4);
         }
+        else if (key.compare(0, 6, "Shift+") == 0)
+        {
+            mod = SDL_KMOD_LSHIFT;
+            key = key.substr(6);
+        }
         const unsigned held = c2 == std::string::npos ? 2 : (unsigned)atoi(item.c_str() + c2 + 1);
         if (key == "focus.lost" || key == "focus.gained")
         {
@@ -237,7 +255,7 @@ void Load()
             Events().push_back(KeyEvent{frame + held, SDL_SCANCODE_UNKNOWN, mod, false, button, axis, rest, 0, 0, 0, pad});
             continue;
         }
-        const SDL_Scancode sc = SDL_GetScancodeFromName(key.c_str());
+        const SDL_Scancode sc = key == "Comma" ? SDL_SCANCODE_COMMA : SDL_GetScancodeFromName(key.c_str()); // "," separates
         if (sc == SDL_SCANCODE_UNKNOWN)
         {
             SDL_Log("GTA2_INPUT: unknown key %s", key.c_str());

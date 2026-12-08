@@ -1,7 +1,8 @@
-// Entry point: the game folder as working directory and the setup when it has no game data, SDL
-// start-up, then the game's WinMain.
+// Entry point: the log, the game folder as working directory and the setup when it has no game
+// data, SDL start-up, then the game's WinMain.
 #include "port_platform.hpp"
 #include "../../setup/setup.hpp"
+#include "reg2_version.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,19 +10,10 @@
 
 void port_RegisterRenderer();
 
-// GTA2_LOG_FILE: SDL's log, the game's debug strings and message boxes go to that file (on Windows
-// a GUI program has no stderr).
-static FILE* sLogFile;
-
-static void SDLCALL LogToFile(void*, int, SDL_LogPriority, const char* message)
+// The options read here, not the game's: how many arguments arg takes with it, -1 for none of these
+static int StartArg(const char* arg)
 {
-    fprintf(sLogFile, "%s\n", message);
-    fflush(sLogFile);
-}
-
-static bool IsSetupArg(const char* arg)
-{
-    return strcmp(arg, "--setup") == 0;
+    return !strcmp(arg, "--data") ? 1 : !strcmp(arg, "--setup") || !strcmp(arg, "--help") || !strcmp(arg, "-h") ? 0 : -1;
 }
 
 // The game folder, and the setup if it has no game data (--setup: the setup screens anyway, to
@@ -29,22 +21,37 @@ static bool IsSetupArg(const char* arg)
 // registry and data files.
 static void EnterGameFolder(int argc, char** argv)
 {
-    if (const char* logPath = getenv("GTA2_LOG_FILE"))
-    {
-        sLogFile = fopen(logPath, "w");
-        if (sLogFile)
-        {
-            SDL_SetLogOutputFunction(LogToFile, NULL);
-        }
-    }
     bool forceSetup = false;
+    const char* dataDir = NULL;
     for (int i = 1; i < argc; i++)
     {
-        forceSetup |= IsSetupArg(argv[i]);
+        if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h"))
+        {
+            printf("reg2 [--data <folder>] [--setup]\n"
+                   "  --data <folder>  the game folder, or its data folder\n"
+                   "  --setup          the setup screens, to replace the data or add the music\n");
+            exit(0);
+        }
+        forceSetup |= !strcmp(argv[i], "--setup");
+        if (!strcmp(argv[i], "--data"))
+        {
+            if (i + 1 >= argc)
+            {
+                fprintf(stderr, "reg2: --data <folder>: the game folder, or its data folder\n");
+                exit(1);
+            }
+            dataDir = argv[++i];
+        }
     }
-    if (!port_PrepareGameFolder(forceSetup))
+#if defined(GTA2_APP_ID)
+    // Before the setup's windows and the game's: on Linux the id matches the packages' desktop file (the 3DS has none).
+    SDL_SetAppMetadata("reG2", GTA2_VERSION, GTA2_APP_ID);
+#endif
+    port_StartLog(argc, argv);
+    if (!port_PrepareGameFolder(forceSetup, false, dataDir))
     {
-        exit(0);
+        port_LogExit(0);
+        exit(0); // a player who left the setup quit
     }
 }
 
@@ -81,22 +88,36 @@ int main(int argc, char** argv)
     std::string cmdLine;
     for (int i = 1; i < argc; i++)
     {
-        if (!IsSetupArg(argv[i]))
+        const int taken = StartArg(argv[i]);
+        if (taken < 0)
         {
             cmdLine += (cmdLine.empty() ? "" : " ");
             cmdLine += argv[i];
         }
+        i += taken > 0 ? taken : 0;
     }
 
-    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD | SDL_INIT_EVENTS))
+    if (port_Headless())
+    {
+        SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
+        SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+    }
+    // Headless: no gamepads, as their every event poll asks the system for new ones
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | (port_Headless() ? 0 : SDL_INIT_GAMEPAD)))
     {
         SDL_Log("SDL_Init: %s", SDL_GetError());
+        port_LogExit(1);
         return 1;
     }
     // Also on the game's exit() after an error: SDL's audio thread must stop before the heap goes (3DS).
     atexit(SDL_Quit);
+    const int sdl = SDL_GetVersion();
+    SDL_Log("SDL %d.%d.%d, video driver %s", SDL_VERSIONNUM_MAJOR(sdl), SDL_VERSIONNUM_MINOR(sdl), SDL_VERSIONNUM_MICRO(sdl),
+            SDL_GetCurrentVideoDriver());
     port_RegisterRenderer();
     port_InitTestInput();
 
-    return WinMain(reinterpret_cast<HINSTANCE>(1), NULL, &cmdLine[0], SW_SHOWNORMAL);
+    const int result = WinMain(reinterpret_cast<HINSTANCE>(1), NULL, &cmdLine[0], SW_SHOWNORMAL);
+    port_LogExit(result);
+    return result;
 }

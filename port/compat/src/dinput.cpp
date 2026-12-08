@@ -20,6 +20,10 @@ DWORD Dik(SDL_Scancode sc)
     switch (sc)
     {
         case SDL_SCANCODE_ESCAPE: return DIK_ESCAPE;
+#if defined(__ANDROID__)
+        // The system's Back gesture or button (SDL_HINT_ANDROID_TRAP_BACK_BUTTON).
+        case SDL_SCANCODE_AC_BACK: return DIK_ESCAPE;
+#endif
         case SDL_SCANCODE_1: return DIK_1;
         case SDL_SCANCODE_2: return DIK_2;
         case SDL_SCANCODE_3: return DIK_3;
@@ -152,6 +156,12 @@ class Device : public IDirectInputDevice2A
     }
 
     BYTE mKeys[256] = {};
+    // Keys pressed since the last GetDeviceState, which shows them down once: a tap shorter than the reads'
+    // interval (a logic step, or a frontend frame) still counts, as it would not with the state alone.
+    BYTE mLatched[256] = {};
+    // Keys whose press GetDeviceData gave in the current pass of single-event reads (one per logic step, until it
+    // returns none): their release waits for the next pass, else the step sees neither.
+    bool mPressedInPass[256] = {};
 
     STDMETHOD_(HRESULT, QueryInterface)(REFIID riid, void** ppv) override
     {
@@ -206,6 +216,8 @@ class Device : public IDirectInputDevice2A
     {
         mAcquired = false;
         mBuffer.clear();
+        memset(mLatched, 0, sizeof(mLatched));
+        memset(mPressedInPass, 0, sizeof(mPressedInPass));
         return DI_OK;
     }
     STDMETHOD(GetDeviceState)(DWORD size, LPVOID pData) override
@@ -217,8 +229,13 @@ class Device : public IDirectInputDevice2A
         memset(pData, 0, size);
         if (size >= 256)
         {
-            memcpy(pData, mKeys, 256);
-            port_AddPadMenuKeys(static_cast<BYTE*>(pData));
+            BYTE* pKeys = static_cast<BYTE*>(pData);
+            for (int i = 0; i < 256; i++)
+            {
+                pKeys[i] = mKeys[i] | mLatched[i];
+            }
+            memset(mLatched, 0, sizeof(mLatched));
+            port_AddPadMenuKeys(pKeys);
         }
         return DI_OK;
     }
@@ -235,6 +252,15 @@ class Device : public IDirectInputDevice2A
         BYTE* pOut = reinterpret_cast<BYTE*>(pData);
         while (n < wanted && n < mBuffer.size())
         {
+            const DIDEVICEOBJECTDATA& d = mBuffer[n];
+            if (pOut && !(flags & DIGDD_PEEK) && d.dwOfs < 256)
+            {
+                if (!(d.dwData & 0x80) && mPressedInPass[d.dwOfs])
+                {
+                    break;
+                }
+                mPressedInPass[d.dwOfs] |= (d.dwData & 0x80) != 0;
+            }
             if (pOut)
             {
                 memset(pOut + n * cbObject, 0, cbObject);
@@ -246,6 +272,10 @@ class Device : public IDirectInputDevice2A
         {
             mBuffer.erase(mBuffer.begin(), mBuffer.begin() + n);
             mOverflow = false;
+            if (!n || !pOut)
+            {
+                memset(mPressedInPass, 0, sizeof(mPressedInPass));
+            }
         }
         *pInOut = n;
         return result;
@@ -401,24 +431,49 @@ class DirectInput : public IDirectInputA
 };
 
 DirectInput sDirectInput;
+unsigned short sTypedChar[256]; // the character each key last typed, in the keyboard's layout with its shift (port_TypedChar)
 } // namespace
+
+unsigned short port_TypedChar(int dik)
+{
+    return sTypedChar[dik & 0xFF];
+}
 
 DWORD port_DikFromScancode(SDL_Scancode sc)
 {
     return Dik(sc);
 }
 
-int port_KeyLetter(int dik)
+int port_KeyChar(int dik)
 {
     for (int sc = 0; sc < SDL_SCANCODE_COUNT; sc++)
     {
         if (dik && Dik(static_cast<SDL_Scancode>(sc)) == static_cast<DWORD>(dik))
         {
             const SDL_Keycode key = SDL_GetKeyFromScancode(static_cast<SDL_Scancode>(sc), SDL_KMOD_NONE, false);
-            return key >= 'a' && key <= 'z' ? static_cast<int>(key - 'a' + 'A') : 0;
+            return key >= 'a' && key <= 'z' ? static_cast<int>(key - 'a' + 'A') : (key > ' ' && key < 0x7F ? static_cast<int>(key) : 0);
         }
     }
     return 0;
+}
+
+int port_KeyLetter(int dik)
+{
+    const int c = port_KeyChar(dik);
+    return c >= 'A' && c <= 'Z' ? c : 0;
+}
+
+// The key held now on a keyboard, for what moves while it is (the pause menu's MAP).
+bool port_DikHeld(DWORD dik)
+{
+    for (Device* pDev : sDevices)
+    {
+        if (dik < 256 && pDev->mKeys[dik])
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 void port_PushKey(DWORD dik, bool down)
@@ -431,6 +486,10 @@ void port_PushKey(DWORD dik, bool down)
 
 void port_OnInputEvent(const SDL_Event& e)
 {
+    if (port_IsAltEnter(e))
+    {
+        return;
+    }
     port_PadEvent(e);
     port_MouseEvent(e);
     if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST)
@@ -459,12 +518,20 @@ void port_OnInputEvent(const SDL_Event& e)
     {
         return;
     }
+    if (down)
+    {
+        // Lower case as typed, where the game's tables give capitals: the chat's font has it, and its commands are
+        // case-insensitive
+        const SDL_Keycode c = SDL_GetKeyFromScancode(e.key.scancode, e.key.mod, false);
+        sTypedChar[dik & 0xFF] = c > ' ' && c < 256 && c != SDLK_DELETE ? static_cast<unsigned short>(c) : 0;
+    }
     const bool buffered = !port_AltKeyInGame(dik);
     for (Device* pDev : sDevices)
     {
         if ((pDev->mKeys[dik] != 0) != down)
         {
             pDev->mKeys[dik] = down ? 0x80 : 0;
+            pDev->mLatched[dik] |= down ? 0x80 : 0;
             if (buffered)
             {
                 pDev->Push(dik, down ? 0x80 : 0);

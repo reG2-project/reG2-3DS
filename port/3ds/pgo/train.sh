@@ -30,7 +30,7 @@ play() {
     [ "$map" = frontend ] && sed -i '/GTA2\\Debug\]/,/^$/d' "$D/game/gta2_registry.ini"
     env GTA2_DIR="$D/game" SDL_VIDEO_DRIVER=offscreen SDL_AUDIO_DRIVER=dummy GTA2_AUDIO_DRIVER=dummy GTA2_NO_OPENAL=1 \
         GTA2_NO_MESSAGEBOX=1 LIBGL_ALWAYS_SOFTWARE=1 LP_NUM_THREADS=2 GTA2_LOG_FILE="$D/log.txt" \
-        GTA2_EXIT_AT="$last" GTA2_INPUT="$input" LLVM_PROFILE_FILE="$D/%p.profraw" "$@" $NICE "$B/gta2" > "$D/stdout.txt" 2>&1
+        GTA2_EXIT_AT="$last" GTA2_INPUT="$input" LLVM_PROFILE_FILE="$D/%p.profraw" "$@" $NICE "$B/reg2" > "$D/stdout.txt" 2>&1
 }
 turns="400:Left:40,600:Right:40,800:Left:60,1000:Right:40,1200:Left:60,1400:Right:40,1600:Left:60,1800:Right:40"
 turns="$turns,2000:Left:60,2200:Right:40,2400:Left:60,2600:Right:40,1500:Space:20,2500:Space:20"

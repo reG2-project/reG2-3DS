@@ -65,9 +65,21 @@
 #include "sprite.hpp"
 #include "TextTable.hpp"
 #if defined(GTA2_PORT)
+// Port: AUTOSAVE, the places explored, the frame loop, the MINIMAP, the settings menu, RETRY JOBS, INFINITE LIVES,
+// the sound job and the profiler.
+#include "../port/src/autosave.hpp"
+#include "../port/src/explored.hpp"
 #include "../port/src/frame_loop.hpp"
 #include "../port/src/sound_job.hpp"
 #include "../port/src/prof.hpp"
+#if !defined(__3DS__)
+// The 3DS draws its minimap on the bottom screen (port/3ds/minimap*).
+#include "../port/src/minimap.hpp"
+#endif
+#include "../port/src/net_hooks.hpp" // the network game's hooks (port/docs/netcode.md)
+#include "../port/src/options_menu.hpp"
+#include "../port/src/retry.hpp"
+#include "../port/src/settings.hpp"
 #endif
 
 DEFINE_STATIC_GLOBAL(u8, sNetDisconnectPlayersBits, 0x6F56B8);
@@ -382,6 +394,7 @@ EXPORT void __stdcall ResetFrameTimer()
     sMatchStartTime = timeGetTime();
     sFramesSinceDraw = 0;
 #if defined(GTA2_PORT)
+    // Port: the frame loop's backlog and interpolation start over.
     PortFrameLoop::Reset();
 #endif
 }
@@ -392,7 +405,8 @@ void UpdateGameScreenSize()
     if (gGame_0x40)
     {
 #if defined(GTA2_PORT)
-        // The cache keeps one dimension only, which the port's sizes can share (the frontend's 640x480, then 800x480).
+        // Port: the game resized on every screen size update. The cache keeps one dimension only, which the port's
+        // sizes can share (the frontend's 640x480, then 800x480).
         gCachedScreenDimension = 0;
 #endif
         if (gVidSys->field_40_full_screen == -2)
@@ -447,6 +461,11 @@ EXPORT void __stdcall Init_FrameRateLightingAndExplodingScores()
     }
 
     bExplodingScoresOff = gRegistry.Get_Screen_Setting("exploding_on", 1) != 1;
+#if defined(GTA2_PORT)
+    // Port: the BLOOD option (on by default): the pool under the dead, which the original leaves to the do_blood
+    // debug key and the GOREFEST cheat.
+    bDo_blood = gRegistry.Get_Screen_Setting("blood", 1) != 0;
+#endif
 }
 
 MATCH_FUNC(0x5D7C60)
@@ -628,6 +647,15 @@ EXPORT s32 ReadScreenSettings()
         window_height = gRegistry.Get_Screen_Setting("window_height", 480);
         sFullWidth = gRegistry.Get_Screen_Setting("full_width", 640);
         sFullHeight = gRegistry.Get_Screen_Setting("full_height", 480);
+#if defined(GTA2_PORT)
+        // Port: a network game's view is 16:9 at most for every player, the server spawning out of it: a wider
+        // screen shows bars at its sides (the renderer keeps the frame's aspect), not more of the map
+        if (bStartNetworkGame)
+        {
+            window_width = window_width * 9 > window_height * 16 ? (window_height * 16 / 9) & ~1 : window_width;
+            sFullWidth = sFullWidth * 9 > sFullHeight * 16 ? (sFullHeight * 16 / 9) & ~1 : sFullWidth;
+        }
+#endif
     }
 
     sStartMode = gRegistry.Get_Screen_Setting("start_mode", 1);
@@ -920,6 +948,10 @@ void __stdcall ExitGameCallback(Game* pGame, s32 reason)
 MATCH_FUNC(0x4DA4D0)
 EXPORT void __stdcall InitializeGame()
 {
+#if defined(GTA2_PORT)
+    // Port: INFINITE LIVES as the game starts; a replay's header and a network game's ClearDebugFlags below override it.
+    PortSettings::ApplyInfiniteLives(sbReplayMode != 0);
+#endif
     if (sbReplayMode)
     {
         gInputRecorder.input_init_replay(gHInstance);
@@ -974,6 +1006,14 @@ EXPORT void __stdcall InitializeGame()
     }
 
     gGame_0x40->LoadGameFiles();
+#if defined(GTA2_PORT)
+    // Port: AUTOSAVE, RETRY JOBS and the places explored start with the level; a church save goes to plyslotN.svg,
+    // never over the file the level was loaded from (an autosave, a copy or a checkpoint).
+    PortAutosave::Start();
+    PortRetry::Start();
+    PortExplored::Start(gGameSession.GetSaveName());
+    gGameSession.SetSaveFileName("");
+#endif
     gGame_0x40->BootGame();
 
     sMatchStartTime = timeGetTime();
@@ -981,7 +1021,12 @@ EXPORT void __stdcall InitializeGame()
     sbForceGameUpdate = false;
     sbInputsPending = true;
 #if defined(GTA2_PORT)
+    // Port: the frame loop's backlog and interpolation start over with the game; the MINIMAP's map is built for the level.
     PortFrameLoop::Reset();
+#if !defined(__3DS__)
+    // The 3DS's bottom-screen minimap builds its own.
+    PortMinimap::Reset();
+#endif
 #endif
 }
 
@@ -1427,6 +1472,15 @@ EXPORT void __stdcall do_network_and_local_inputs()
 
             sCurrentNetInputs.mInputs[sNetworkPlayerIdx].mInputs = gInputRecorder.get_input_bits();
             Net_Send_Our_Inputs();
+#if defined(GTA2_PORT)
+            // Port: in reG2's frame loop the frames are drawn between the steps (PortRunGameFrame). A headless
+            // server draws nothing, its flip only counts the frame (port_FrameCount, the simulation bench).
+            if (gPortNoDraw)
+            {
+                pVid_FlipBuffers(gVidSys);
+            }
+            else if (!gPortNetFrameLoop)
+#endif
             DrawAndFlip();
             Net_Receive_Players_Inputs();
             memcpy(&sPrevNetInputs, &sCurrentNetInputs, sizeof(sPrevNetInputs));
@@ -1467,14 +1521,36 @@ static void port_SkipNextPump() {}
 static void port_PumpForStep() {}
 #endif
 
-// The original's order (inputs, step, draw) on the port's pacing; one action per call, so that the
-// message loop runs between them.
+// Port: a network step. A client reads its inputs right before the tick, as a local game does (the netcode's frame hook,
+// the tick, its after-tick work); a server keeps the original's order, the tick then the hook (snapshots of that tick).
+static bool PortNetStep()
+{
+    if (!gPortNetAfterTickHook)
+    {
+        const bool exit_requested = ExecuteGameTimed();
+        do_network_and_local_inputs();
+        return exit_requested;
+    }
+    // sbInputsPending: a game's first step, whose tick (the level's start) runs before any hook, as on the server
+    if (!sbInputsPending)
+    {
+        do_network_and_local_inputs();
+    }
+    sbInputsPending = false;
+    const bool exit_requested = ExecuteGameTimed();
+    gPortNetAfterTickHook();
+    return exit_requested;
+}
+
+// Port: logic steps of the original's length on a monotonic clock, frames drawn between them, in the original's
+// order (inputs, step, draw), one action per call so that the message loop runs between them.
 static bool PortRunGameFrame()
 {
     bool exit_requested = false;
     bool drew_frame = false;
     bool updated_logic = false;
-    const PortFrameLoop::Action action = PortFrameLoop::Next(gGame_0x40->GetFrameDurationMs(), sbForceGameUpdate, bSkip_draw);
+    const s32 step_us = bStartNetworkGame && gPortNetPaceUs >= 0 ? gPortNetPaceUs : gGame_0x40->GetFrameDurationMs() * 1000;
+    const PortFrameLoop::Action action = PortFrameLoop::Next(step_us, sbForceGameUpdate, bSkip_draw);
     if (action != PortFrameLoop::kDraw)
     {
         PortSoundJob::Join();
@@ -1483,6 +1559,15 @@ static bool PortRunGameFrame()
     {
         case PortFrameLoop::kStep:
             port_PumpForStep();
+            if (bStartNetworkGame)
+            {
+                PortFrameLoop::BeforeStep();
+                exit_requested = PortNetStep();
+                PortFrameLoop::AfterStep();
+                sbForceGameUpdate = false;
+                updated_logic = true;
+                break;
+            }
             if (sbInputsPending)
             {
                 PORT_PROF(kInputs);
@@ -1501,6 +1586,11 @@ static bool PortRunGameFrame()
                 PortSoundJob::Join();
             }
             PortFrameLoop::AfterStep();
+            if (!exit_requested)
+            {
+                PortAutosave::AfterStep();
+                PortRetry::AfterStep();
+            }
             sbForceGameUpdate = false;
             sbInputsPending = true;
             updated_logic = true;
@@ -1535,7 +1625,8 @@ MATCH_FUNC(0x4DA850)
 EXPORT bool RunGameFrame()
 {
 #if defined(GTA2_PORT)
-    if (!bStartNetworkGame)
+    // Port: the port's frame loop for local games and network clients; a server and a replay keep the original's.
+    if (!bStartNetworkGame || gPortNetFrameLoop)
     {
         return PortRunGameFrame();
     }
@@ -1549,9 +1640,16 @@ EXPORT bool RunGameFrame()
     {
         if (Time >= sMatchStartTime)
         {
+#if defined(GTA2_PORT)
+            // Port: a replayed client steps as the live one (PortNetStep); the netcode's pacing apart from the step's
+            // game length (net_hooks.hpp)
+            exit_requested = PortNetStep();
+            sMatchStartTime = Time + (gPortNetPaceUs >= 0 ? gPortNetPaceUs / 1000 : gGame_0x40->GetFrameDurationMs());
+#else
             exit_requested = ExecuteGameTimed();
             do_network_and_local_inputs();
             sMatchStartTime = Time + gGame_0x40->GetFrameDurationMs();
+#endif
         }
     }
     else
@@ -1650,7 +1748,7 @@ EXPORT void __stdcall GetDirectXVersion(u32* pDXVer, u32* osKind)
     struct _OSVERSIONINFOA osVersionInfo;
 
 #if defined(GTA2_PORT_SDL)
-    // No DirectX to probe: the renderer and input are built in.
+    // Port: SDL builds have no DirectX to probe; the renderer and input are built in.
     *pDXVer = 0x601;
     *osKind = VER_PLATFORM_WIN32_NT;
     return;
@@ -2295,6 +2393,10 @@ EXPORT LRESULT __stdcall WindowProc(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM l
     return DefWindowProcA(hWnd, Msg, wParam, lParam);
 }
 
+#if defined(__EMSCRIPTEN__)
+extern "C" void port_WebYield();
+#endif
+
 MATCH_FUNC(0x5E53F0)
 s32 __stdcall GameWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, s32 nShowCmd)
 {
@@ -2430,6 +2532,10 @@ s32 __stdcall GameWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lp
         {
             Frontend::create();
             gFrontend->ChangeMenuPage(state);
+#if defined(GTA2_PORT)
+            // Port: if RETRY or the pause menu's LOAD GAME ended the game, the frontend boots that save at once.
+            PortOptionsMenu::AfterGame(gFrontend);
+#endif
         }
         else
         {
@@ -2446,6 +2552,10 @@ s32 __stdcall GameWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lp
 
         while (true)
         {
+#if defined(__EMSCRIPTEN__)
+            // Port: the browser draws the canvas and delivers input only while the game's loop yields to it.
+            port_WebYield();
+#endif
             MSG msg;
             if (PeekMessageA(&msg, NULL, 0, 0, PM_REMOVE))
             {
@@ -2459,7 +2569,14 @@ s32 __stdcall GameWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lp
             }
             else
             {
-                if (!bQuit && sMinimizedState != 2 && !sbVideoModeResetPending)
+#if defined(GTA2_PORT)
+                // Port: a network game runs on minimised (gPortIdleHook: the netcode polls), else a minimised server
+                // stops everyone's game and a minimised client holds its keys there
+                const bool bMinimisedStop = sMinimizedState == 2 && !gPortIdleHook;
+#else
+                const bool bMinimisedStop = sMinimizedState == 2;
+#endif
+                if (!bQuit && !bMinimisedStop && !sbVideoModeResetPending)
                 {
                     if (bDoFrontEnd)
                     {
@@ -2502,6 +2619,22 @@ s32 __stdcall GameWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lp
                         {
                             if (bStartNetworkGame)
                             {
+#if defined(GTA2_PORT)
+                                if (gPortNextNetworkGame && gPortNextNetworkGame())
+                                {
+                                    CleanUpInputAndOthers();
+                                    break; // go to the beginning: InitializeGame, with the next map
+                                }
+                                const s32 page = gPortLeaveNetworkGame ? gPortLeaveNetworkGame() : -1;
+                                if (page >= 0)
+                                {
+                                    bStartNetworkGame = 0; // a client that left: back to the frontend, as a single player
+                                    state = page;
+                                    CleanUpInputAndOthers();
+                                    bDoFrontEnd = 1;
+                                    break; // go to the beginning: the frontend
+                                }
+#endif
                                 switch (gGame_0x40->GetExitType())
                                 {
                                     case GameExitType::CloseGameImmediately_1:
@@ -2525,9 +2658,16 @@ s32 __stdcall GameWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lp
                                         break;
 
                                     case GameExitType::PlayerQuit_2:
-                                        gGameSession.StoreCrimeStats(gGame_0x40->mLocalPlayer);
-                                        gPlyDat->UpdateStageScore(gGame_0x40->mLocalPlayer);
-                                        gPlyDat->UpdateHiScores();
+#if defined(GTA2_PORT)
+                                        // Port: RETRY ends the game as QUIT GAME does; the game it leaves
+                                        // for the checkpoint is not scored.
+                                        if (!PortRetry::Retrying())
+#endif
+                                        {
+                                            gGameSession.StoreCrimeStats(gGame_0x40->mLocalPlayer);
+                                            gPlyDat->UpdateStageScore(gGame_0x40->mLocalPlayer);
+                                            gPlyDat->UpdateHiScores();
+                                        }
 
                                         state = gGameSession.IsBonusStage() != 0 ? MENUPAGE_BONUS_AREA : MENUPAGE_RESULTS_PLAYER_QUIT;
                                         CleanUpInputAndOthers();
@@ -2671,12 +2811,22 @@ EXPORT bool __stdcall Start_NetworkGame(HINSTANCE hInstance)
         networkUi.CopyGameSettings(&gNetworkGameSettings);
 
         char_type path[MAX_PATH];
+#if defined(GTA2_PORT)
+        // Port: bounded, as the names come from the network.
+        snprintf(path, sizeof(path), "data\\%s", networkUi.GetMapName());
+        gGameSession.SetMapName(path);
+        snprintf(path, sizeof(path), "data\\%s", networkUi.GetMapStyName());
+        gGameSession.SetStyleName(path);
+        snprintf(path, sizeof(path), "data\\%s", networkUi.GetMapScrName());
+        gGameSession.SetScriptName(path);
+#else
         wsprintfA(path, "data\\%s", networkUi.GetMapName());
         gGameSession.SetMapName(path);
         wsprintfA(path, "data\\%s", networkUi.GetMapStyName());
         gGameSession.SetStyleName(path);
         wsprintfA(path, "data\\%s", networkUi.GetMapScrName());
         gGameSession.SetScriptName(path);
+#endif
 
         gGameSession.SetMultiplayerParams(gNetworkGameSettings.mGameType,
                                                            gNetworkGameSettings.mFragLimit,

@@ -7,6 +7,11 @@
 #include "gl_funcs.hpp"
 #include "renderer.hpp"
 #include <vector>
+#if defined(__ANDROID__)
+    #include <unordered_set>
+    // Android can lose the OpenGL context in the background: the textures are kept to upload again (RestoreTextures).
+    #define GTA2GL_KEEP_TEXTURES 1
+#endif
 
 struct RTexture
 {
@@ -14,6 +19,10 @@ struct RTexture
     s32 mWidth;
     s32 mHeight;
     s32 mLevels; // mip levels uploaded, 1 for the base level only
+#if defined(GTA2GL_KEEP_TEXTURES)
+    std::vector<u32> mCopy; // the last upload
+    RMipmaps mMipmaps;
+#endif
 };
 
 class GLRenderer : public IRenderer
@@ -25,6 +34,8 @@ class GLRenderer : public IRenderer
     // Loader comes from the platform context, which must be current.
     bool Init(GLFuncs::Loader loader, const char** ppError);
     void Shutdown();
+    // After Init on a new context: the live textures uploaded again (Android only, a no-op elsewhere).
+    void RestoreTextures();
 
     void SetLogicalSize(s32 width, s32 height);
     // Menus: magnified textures with transparency get smooth edges (SmoothSample in the shaders).
@@ -46,6 +57,10 @@ class GLRenderer : public IRenderer
     void FinishFrame();
     // Draws the finished frame into the default framebuffer, letterboxed.
     void Present(s32 drawableW, s32 drawableH);
+    // Draws RGBA rows, top first, into the default framebuffer instead of the frame: as large as fits
+    // with their shape, the rest black. ReadPresented reads it back, top row first.
+    void PresentImage(const u8* pRgba, s32 width, s32 height, s32 drawableW, s32 drawableH);
+    void ReadPresented(std::vector<u8>& out, s32 drawableW, s32 drawableH);
     // Call after the swap: waits for the previous frame, so at most one frame is queued ahead of the display.
     void ThrottleFrames();
     void SetGamma(f32 r, f32 g, f32 b);
@@ -63,6 +78,12 @@ class GLRenderer : public IRenderer
     void SetOptions(const RenderOptions& options);
     // The most samples per pixel the render target can have (MSAA).
     s32 MaxSamples() const { return mMaxSamples; }
+    // The lights the enhanced scene program takes (256 at most); 0 if it could not be built, the original's
+    // rendering then, and why.
+    s32 MaxLights() const { return mMaxLights; }
+    const char* LightsError() const { return mLightsError; }
+    // MSAA resolved in the GPU's tile memory (EXT_multisampled_render_to_texture), not by a blit.
+    bool MsaaInTileMemory() const { return mFramebufferTexture2DMultisample != NULL; }
 
     // IRenderer
     RTexture* CreateTexture();
@@ -72,19 +93,27 @@ class GLRenderer : public IRenderer
     void EndScene();
     void DrawTriangles(const RVertex* pVerts, s32 count, RTexture* pTex, u32 state);
     void SetClipRect(f32 left, f32 top, f32 right, f32 bottom);
+    // The clip SetClipRect asked for, set again after Clear's own.
+    void ApplyClip();
     u32 GetDrawCallCount() const { return mDrawCalls; }
     u32 GetUploadCount() const { return mUploads; }
     u32 GetVertexCount() const { return mVertices; }
     const RenderOptions& Options() const { return mOptions; }
     void SetLights(const RLight* pLights, s32 count, const f32* pAmbient, f32 unlitAmbient);
+    void SetOcclusion(const u8* pCells, s32 width, s32 height, s32 depth, f32 strength);
+    void DrawHaze(const RHazeParams& params);
+    void AddHeat(const RVertex* pVerts, s32 count, RTexture* pTex, f32 level);
 
   private:
+    void FreeHaze();
+    bool HazeProgram();
     void Flush();
     void BindTarget();
     void ApplyState(u32 state);
     void CreateTargets();
     void CreateMultisampleTarget(GLenum colourFormat);
     void ResolveMultisample();
+    void BlitColour(GLuint src, bool srcRenderbuffer, GLuint dstTex, s32 x0, s32 y0, s32 x1, s32 y1);
     void SetDrawBuffers();
     void ApplyShadows();
     void ApplyTextureFilter();
@@ -93,6 +122,8 @@ class GLRenderer : public IRenderer
 
     GLFuncs gl;
     bool mReady;
+    bool mClipping;
+    f32 mClip[4];
     s32 mLogicalW;
     s32 mLogicalH;
     s32 mTargetW;
@@ -119,7 +150,13 @@ class GLRenderer : public IRenderer
     // MSAA: the scene is drawn into these and resolved into mFbo by FinishFrame.
     GLuint mMsFbo;
     GLuint mMsColour[3];
+    GLuint mBlitFbo[2]; // read and draw, for BlitColour
     s32 mTargetsSamples; // 0 without MSAA
+    // The scene textures themselves attached multisampled (EXT_multisampled_render_to_texture), resolved by the GPU
+    // as they are read: mMsColour unused.
+    bool mImplicitResolve = false;
+    typedef void (APIENTRY* PFNFRAMEBUFFERTEXTURE2DMULTISAMPLE)(GLenum, GLenum, GLenum, GLuint, GLint, GLsizei);
+    PFNFRAMEBUFFERTEXTURE2DMULTISAMPLE mFramebufferTexture2DMultisample = NULL;
     s32 mMaxSamples;
 
     // Scene programs: 0 faithful, 1 enhanced (bloom output, per pixel lighting).
@@ -130,10 +167,23 @@ class GLRenderer : public IRenderer
     };
     SceneProgram mScene[2];
     int mActiveScene;
-    GLuint mProgram; // enhanced scene program
+    GLuint mProgram; // enhanced scene program, 0 if none could be built
+    GLuint CompileSceneProgram();
+    // The lights binned in a grid over their extent, for the per pixel lighting (kSceneFS's LightSum).
+    void CreateLightGrid();
+    void BinLights(const RLight* pLights, s32 count);
+    GLuint mLightCellTex = 0;
+    GLuint mLightIndexTex = 0;
+    GLint mUniLightGrid = -1;
+    f32 mLightGrid[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    std::vector<u32> mLightCells;
+    std::vector<u8> mLightIndices;
+    s32 mMaxLights = 0;
+    const char* mLightsError = "";
     GLuint mPresentProgram;
     GLint mUniGamma;
     GLint mUniFlipY;
+    GLint mUniShadowMask;
     GLuint mDownProgram;
     GLint mUniDownTexel;
     GLuint mBlurProgram;
@@ -148,6 +198,9 @@ class GLRenderer : public IRenderer
     GLuint mSamplerMip;
     f32 mMaxAnisotropy; // 1 without EXT_texture_filter_anisotropic
     std::vector<u32> mMipBuffer;
+#if defined(GTA2GL_KEEP_TEXTURES)
+    std::unordered_set<RTexture*> mTextures;
+#endif
     GLuint mWhiteTex;
     GLuint mSurfaceTex;
     s32 mSurfaceW;
@@ -159,6 +212,9 @@ class GLRenderer : public IRenderer
     u32 mBatchState;
     u32 mAppliedState;
     bool mStateValid;
+    // While mStateValid, what the last Flush set that the next may keep (each call costs in a browser).
+    f32 mFlushScale[2] = {0.0f, 0.0f};
+    int mFlushSmooth = -1;
 
     f32 mOffsetX;
     f32 mOffsetY;
@@ -168,8 +224,58 @@ class GLRenderer : public IRenderer
     s32 mNumLights;
     f32 mAmbient[3];
     f32 mUnlitAmbient;
+    // Ambient occlusion (SetOcclusion): the map's blocks as a 3D texture, the occlusion baked from them for the four
+    // sides and for up (kAoBakeFS), the grid of the baked volumes, and the strength, 0 when off.
+    GLuint mOccTex;
+    GLuint mAoTex[2];
+    GLuint mAoFbo;
+    s32 mAoGrid[3];
+    f32 mAoStrength;
+    GLuint mAoBakeProgram;
+    GLint mUniBakeOccScale;
+    GLint mUniBakeZ;
+    GLint mUniAoGrid;
+    GLint mUniAo;
+    GLint mUniAoDebug;
     f32 mGamma[3];
     u32 mDrawCalls;
     u32 mUploads;
     u32 mVertices;
+
+    // Heat haze (haze.cpp): the copy of the scene colour it displaces.
+    GLenum mColourFormat = GL_RGB565;
+    GLuint mHazeProgram = 0;
+    bool mHazeFailed = false;
+    GLuint mHazeTex = 0;
+    GLuint mHazeMaskTex = 0; // the soft shadow mask's copy, distorted with the scene by the heat mask
+    GLuint mHazeNoise = 0;
+    GLuint mHazeNoiseSampler = 0;
+    s32 mHazeW = 0;
+    s32 mHazeH = 0;
+    GLenum mHazeFormat = 0;
+    GLint mUniHazeGrid = -1, mUniHazeWave = -1, mUniHazeFlow = -1, mUniHazeClip = -1, mUniHazeRise = -1, mUniHazeDebug = -1;
+    // The heat mask: hot triangles of the frame (AddHeat), drawn at a quarter of the target's size.
+    struct HeatDraw
+    {
+        RTexture* mpTex;
+        s32 mFirst, mCount;
+    };
+    struct HeatVertex
+    {
+        f32 x, y, u, v;
+        u32 level; // in the top byte
+    };
+    std::vector<HeatVertex> mHeatVerts;
+    std::vector<HeatVertex> mHeatSorted;
+    std::vector<HeatDraw> mHeatDraws;
+    GLuint mHeatProgram = 0;
+    GLuint mHeatVao = 0;
+    GLuint mHeatVbo = 0;
+    GLuint mHeatFbo[2] = {0, 0}; // the flames, then the heat field gathered from them
+    GLuint mHeatTex[2] = {0, 0};
+    GLuint mGatherProgram = 0;
+    GLint mUniGather = -1;
+    s32 mHeatW = 0;
+    s32 mHeatH = 0;
+    GLint mUniHeatScale = -1;
 };

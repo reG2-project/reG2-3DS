@@ -725,7 +725,8 @@ struct C3DRenderer::Impl : HudTheme::Sink
     void WriteEyeShot();
 
     ScreenRect ToScreen(f32 left, f32 top, f32 right, f32 bottom) const;
-    void BeginFrame();
+    // waitRefresh false: the frame is not held to the screens' next refresh (a movie frame, paced by BinkWait).
+    void BeginFrame(bool waitRefresh = true);
     void BeginStereo();
     void WriteEye(f32 shift);
     void EndStereoTop();
@@ -1353,7 +1354,7 @@ ScreenRect C3DRenderer::Impl::ToScreen(f32 left, f32 top, f32 right, f32 bottom)
     return r;
 }
 
-void C3DRenderer::Impl::BeginFrame()
+void C3DRenderer::Impl::BeginFrame(bool waitRefresh)
 {
     if (mInFrame)
     {
@@ -1363,7 +1364,7 @@ void C3DRenderer::Impl::BeginFrame()
     // GTA2_UNCAPPED (frame_loop.cpp): without waiting for the screens' refresh, frames the screens never show.
     static const bool sUncapped = getenv("GTA2_UNCAPPED") != NULL;
     // C3D_FRAME_SYNCDRAW's two waits apart: the screens' next refresh, then the GPU.
-    if (!sUncapped)
+    if (!sUncapped && waitRefresh)
     {
         C3DContextFrameSync();
     }
@@ -2078,7 +2079,7 @@ void C3DRenderer::Impl::Draw(RTexture* pTex, u32 state, const ScreenRect& scisso
     C3D_Tex* pTex3 = &pBind->mTex;
     const GPU_TEXTURE_FILTER_PARAM filter = (state & RS_FILTER_LINEAR) ? GPU_LINEAR : GPU_NEAREST;
     C3D_TexSetFilter(pTex3, filter, filter);
-    C3D_TexSetFilterMipmap(pTex3, GPU_LINEAR);
+    C3D_TexSetFilterMipmap(pTex3, filter);
     pTex3->maxLevel = (state & kStateNoMip) ? 0 : pBind->mLevels;
     const bool rebind = mBoundTex != pTex3 || mBoundParam != pTex3->param || mBoundLod != pTex3->lodParam;
     if (rebind)
@@ -2299,6 +2300,18 @@ void C3DRenderer::Shutdown()
     mImpl = 0;
 }
 
+s32 C3DRenderer::TargetWidth() const
+{
+    const f32 scale = fminf((f32)kScreenW / mLogicalW, (f32)kScreenH / mLogicalH);
+    return (s32)(mLogicalW * scale + 0.5f);
+}
+
+s32 C3DRenderer::TargetHeight() const
+{
+    const f32 scale = fminf((f32)kScreenW / mLogicalW, (f32)kScreenH / mLogicalH);
+    return (s32)(mLogicalH * scale + 0.5f);
+}
+
 void C3DRenderer::SetLogicalSize(s32 width, s32 height)
 {
     if (width <= 0 || height <= 0)
@@ -2419,6 +2432,60 @@ void C3DRenderer::CompositeSurface(const u16* pPixels, s32 pitchBytes, s32 width
         v[i].v = ys[i] / height;
     }
     p->Append(v, 6, p->mSurface, RS_BLEND_ALPHA, 0.0f, p->mLogicalRect, 0);
+}
+
+void C3DRenderer::PresentImage(const u8* pRgba, s32 width, s32 height, s32 drawableW, s32 drawableH)
+{
+    Impl* p = mImpl;
+    if (!p || !pRgba || width <= 0 || height <= 0 || width > kMaxTexSize || height > kMaxTexSize)
+    {
+        return;
+    }
+    // The movie's frame is due now: the next refresh shows it, waiting for the one before would only make it late.
+    p->BeginFrame(false);
+    Clear(0, 0, 0, 0, 0, 0, 0);
+    // The surface's texture, rewritten in place once the GPU is done with the previous frame (BeginFrame waited for it).
+    RTexture* pTex = p->mSurface;
+    if (!p->Allocate(pTex, Pow2(width), Pow2(height), GPU_RGBA8, 0, false, false))
+    {
+        return;
+    }
+    mUploads++;
+    pTex->mVersion++;
+    u32* pData = (u32*)pTex->mTex.data;
+    const s32 tilesPerRow = pTex->mTex.width >> 3;
+    for (s32 y = 0; y < height; y++)
+    {
+        const u32* pRow = (const u32*)(pRgba + (size_t)y * width * 4);
+        u32* pTiles = pData + (size_t)(y >> 3) * tilesPerRow * 64;
+        const u32 my = (u32)kMorton[y & 7] << 1;
+        for (s32 x = 0; x < width; x++)
+        {
+            // R, G, B, A bytes to the PICA's RGBA8 word, 0xRRGGBBAA.
+            pTiles[(x >> 3) * 64 + (kMorton[x & 7] | my)] = __builtin_bswap32(pRow[x]);
+        }
+    }
+    C3D_TexFlush(&pTex->mTex);
+    pTex->mScaleU = (f32)width / pTex->mTex.width;
+    pTex->mScaleV = (f32)height / pTex->mTex.height;
+    const f32 scale = fminf((f32)mLogicalW / width, (f32)mLogicalH / height);
+    const f32 x0 = (mLogicalW - width * scale) * 0.5f;
+    const f32 y0 = (mLogicalH - height * scale) * 0.5f;
+    RVertex v[6];
+    memset(v, 0, sizeof(v));
+    const f32 us[6] = {0.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f};
+    const f32 vs[6] = {0.0f, 0.0f, 1.0f, 0.0f, 1.0f, 1.0f};
+    for (s32 i = 0; i < 6; i++)
+    {
+        v[i].x = x0 + us[i] * width * scale;
+        v[i].y = y0 + vs[i] * height * scale;
+        v[i].rhw = 1.0f;
+        v[i].rgba = 0xFFFFFFFFu;
+        v[i].u = us[i];
+        v[i].v = vs[i];
+    }
+    p->Append(v, 6, pTex, RS_BLEND_ALPHA, 0.0f, p->mLogicalRect, 0);
+    Present(drawableW, drawableH);
 }
 
 void C3DRenderer::FinishFrame()
@@ -2745,7 +2812,13 @@ void C3DRenderer::Impl::DrawGame(const RVertex* pVerts, s32 count, RTexture* pTe
     // corners of its 1:1 quads, where bilinear filtering averages the 4 texels.
     const bool exact = (state & RS_PIXEL_EXACT) || !pRule;
     // There, a 1:1 quad samples its first level: on the texel corners, that is the exact average.
-    const u32 noMip = !pRule && pTex && pTex->mLevels && OneToOne(pVerts, count, pTex) ? kStateNoMip : 0;
+    const bool oneToOne = !pRule && pTex && (pTex->mLevels || mOwner->Options().mTextureFilter == 3) && OneToOne(pVerts, count, pTex);
+    const u32 noMip = oneToOne && pTex->mLevels ? kStateNoMip : 0;
+    // PIXELATED samples the world nearest; 1:1 quads keep the average of their texels at half size.
+    if (!pRule && !oneToOne && mOwner->Options().mTextureFilter == 3)
+    {
+        state = (state & ~RS_FILTER_LINEAR) | C3DRenderer::kStateNearest;
+    }
     Append(pVerts, count, pTex, (state & kBatchStateMask) | noMip, exact ? 0.0f : kPixelOffset, pRule ? pRule->slot : mClip, pRule, fan);
 }
 
@@ -2968,12 +3041,14 @@ bool C3DRenderer::DrawMeshes(const MeshDraw* pDraws, s32 count, bool lit)
     // Each pass's draws by state (their order within a pass does not show), in their order within one. The first of a
     // state goes through citro3d; the others write what changes (texture, chunk) and C3D_DrawArrays' commands, as
     // Impl::Draw does.
+    const bool pixelated = mOptions.mTextureFilter == 3;
+    const GPU_TEXTURE_FILTER_PARAM filter = pixelated ? GPU_NEAREST : GPU_LINEAR;
     sMeshStates.resize((size_t)count);
     for (s32 i = 0; i < count; i++)
     {
         const MeshDraw& d = pDraws[i];
         RTexture* pTex = d.pTex && d.pTex->mValid ? d.pTex : 0;
-        u32 state = (d.blend ? RS_BLEND_ALPHA : 0) | RS_FILTER_LINEAR | (pTex ? 0 : RS_NO_TEXTURE);
+        u32 state = (d.blend ? RS_BLEND_ALPHA : 0) | (pixelated ? 0 : RS_FILTER_LINEAR) | (pTex ? 0 : RS_NO_TEXTURE);
         state |= pTex && pTex->mPremultiplied ? kStatePremultiplied : 0;
         sMeshStates[i] = state | (d.noMip ? kStateNoMip : 0);
     }
@@ -2999,8 +3074,8 @@ bool C3DRenderer::DrawMeshes(const MeshDraw* pDraws, s32 count, bool lit)
                 pBind->mUsedFrame = p->mFrame;
             }
             C3D_Tex* pTex3 = &pBind->mTex;
-            C3D_TexSetFilter(pTex3, GPU_LINEAR, GPU_LINEAR);
-            C3D_TexSetFilterMipmap(pTex3, GPU_LINEAR);
+            C3D_TexSetFilter(pTex3, filter, filter);
+            C3D_TexSetFilterMipmap(pTex3, filter);
             pTex3->maxLevel = d.noMip ? 0 : pBind->mLevels;
             // render.v.pica's clip position (x, y, -0.5, 1) / rhw of the logical pixel, as affine in the local (x, y).
             // The first two rows are the layer's, the same for all its draws.

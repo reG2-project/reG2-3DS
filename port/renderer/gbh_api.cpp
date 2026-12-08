@@ -4,6 +4,7 @@
 #include "cmdlog.hpp"
 #include "renderer.hpp"
 #include "../src/prof.hpp"
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -93,6 +94,8 @@ struct LightInternal
 };
 
 IRenderer* gRenderer;
+// The heat of the quads being drawn (port_HeatLevel): above 0, flames that go into HEAT HAZE's heat mask.
+f32 gHeatLevel;
 SGlobals gGlobals;
 PalEntry* gPals[16384];
 std::vector<ImageEntry> gImages;
@@ -107,24 +110,15 @@ bool gLightAreaSet;
 f32 gAmbient[3] = {255.0f, 255.0f, 255.0f};
 // The game's and the port's lights scaled by it (the DAY-NIGHT CYCLE's fade).
 f32 gLightScale = 1.0f;
+// Ambient occlusion (port_SetOcclusion): 0 when off.
+f32 gAoStrength;
+// The game's tile and sprite vertices (port_SetGameVerts): pVerts[4..7] are world positions, LIGHTING or not.
+const void* gpGameVerts[2];
+// The last blocks port_SetOcclusion gave, sent again to a new renderer (gbh_InitDLL) at its first scene.
+const u8* gpAoCells;
+s32 gAoSize[3];
+bool gAoResend;
 f32 gWindow[4];
-// port_SetViewTurn: what is drawn is moved by (mTx, mTy), turned about (mCx, mCy), then tilted forward about the
-// eye; mScale is the projection's pixels per unit at depth 1.
-struct ViewTurn
-{
-    s32 mKind;
-    f32 mCx, mCy, mCos, mSin, mTx, mTy, mCosP, mSinP, mScale, mMarkerDepth;
-} gViewTurn;
-// The kinds of port_SetViewTurn, as PortView::Turn: world vertices, sprites and HUD markers kept unforeshortened.
-enum
-{
-    kTurnOff,
-    kTurnWorld,
-    kTurnSprites,
-    kTurnMarkers,
-};
-// Nearer than this after the tilt (in blocks), a primitive is behind the view and dropped.
-const f32 kNearDepth = 0.25f;
 s32 gScreenTable[1700];
 u32 gTextureId;
 u32 gSceneCount;
@@ -277,7 +271,7 @@ RTexture* Resolve(STexture* pTexture, int variant)
         if (pData->mImage)
         {
             // Expanded only for the upload: the frontend's backgrounds would take 17 MB of heap at 32 bits.
-            std::vector<u32> rgba((size_t)w * h);
+            std::vector<u32> rgba(pData->mPixels.size());
             for (size_t i = 0; i < rgba.size(); i++)
             {
                 rgba[i] = ImageTexel(pData->mPixels[i]);
@@ -373,7 +367,7 @@ void SyncOptions()
         }
         gTextureEpoch++;
     }
-    const bool mipmaps = gRenderer->Options().mTextureFilter > 0;
+    const bool mipmaps = gRenderer->Options().Mipmaps();
     if (mipmaps != gMipmaps)
     {
         gMipmaps = mipmaps;
@@ -531,6 +525,8 @@ f32 Cap(f32 v)
 
 // A light is gone this far above its ceiling (also in gl_renderer.cpp's LightSum and render.v.pica).
 const f32 kCeilingFade = 0.4f;
+// The ceiling of a light for the smoke only (port_AddSmokeLight): far below anything, so the world gets none of it.
+const f32 kSmokeOnly = -1e6f;
 
 f32 BelowCeiling(const LightInternal& light, f32 z)
 {
@@ -669,8 +665,17 @@ u32 NearLights(const Vert* pWorld, s32 count, u32 first = 0)
     return n;
 }
 
-// numNear: the primitive's NearLights.
-u32 LightVertex(const Vert& vert, u8 shade, u32 colour, u32 numNear)
+// The share of a lit colour that ambient occlusion darkens: all of the ambient light and a little of the lights'.
+const f32 kAoOfLights = 0.25f;
+
+f32 AoShare(f32 ambient, f32 total)
+{
+    return total > 1.0f ? (ambient + kAoOfLights * (total - ambient)) / total : 1.0f;
+}
+
+// numNear: the primitive's NearLights. pAoShare, when given: AoShare of the result. smoke: a particle (FLAG_TINTED),
+// which floats above the lights' ceilings and gets the smoke's own lights.
+u32 LightVertex(const Vert& vert, u8 shade, u32 colour, u32 numNear, f32* pAoShare = NULL, bool smoke = false)
 {
     PORT_PROF_COUNT(kLitVerts, 1);
     PORT_PROF_COUNT(kNearLights, numNear);
@@ -696,7 +701,7 @@ u32 LightVertex(const Vert& vert, u8 shade, u32 colour, u32 numNear)
         if (att > 0.0f)
         {
             const bool spot = light.mBeam > 0.0f;
-            const f32 k = light.mBrightness * (spot ? Beam(light, dx, dy) : att) * BelowCeiling(light, vert.z);
+            const f32 k = light.mBrightness * (spot ? Beam(light, dx, dy) : att) * (smoke ? 1.0f : BelowCeiling(light, vert.z));
             (spot ? sr : lr) += light.mR * k;
             (spot ? sg : lg) += light.mG * k;
             (spot ? sb : lb) += light.mB * k;
@@ -714,6 +719,12 @@ u32 LightVertex(const Vert& vert, u8 shade, u32 colour, u32 numNear)
     const u32 ri = r > 255.0f ? 255 : (u32)r;
     const u32 gi = g > 255.0f ? 255 : (u32)g;
     const u32 bi = b > 255.0f ? 255 : (u32)b;
+    if (pAoShare)
+    {
+        const f32 ambient = Ambient(0, (colour >> 16) & 0xFF) + Ambient(1, (colour >> 8) & 0xFF) + Ambient(2, colour & 0xFF);
+        const f32 total = (f32)(ri + gi + bi);
+        *pAoShare = AoShare(ambient < total ? ambient : total, total);
+    }
     return (colour & 0xFF000000u) | (ri << 16) | (gi << 8) | bi;
 }
 
@@ -746,6 +757,9 @@ const u32 FLAG_INTERNAL_BLIT = 0x80000000u;
 // The port's sprite shadow (port/src/shadows.cpp): a quad with world positions in pVerts[4..7] and its blur
 // radius in the red channel (texels * 32), drawn soft when the option is on.
 const u32 FLAG_SOFT_SHADOW = 0x40000000u;
+// The port's particles (port_DrawParticles), lit as the world's sprites but in their own colour: the vertex colour
+// is a tint that the light, ambient included, multiplies, where the game's sprites take theirs from the texture.
+const u32 FLAG_TINTED = 0x10000000u;
 
 // Grows a sprite quad (corners in the order of increasing u, then v) by its blur radius plus a texel.
 __attribute__((noinline)) void ExpandShadow(Vert* pVerts)
@@ -776,11 +790,13 @@ __attribute__((noinline)) void ExpandShadow(Vert* pVerts)
     }
 }
 
-// LightCorners' colours before lighting.
+// LightCorners' colours before lighting, and with occluded, the AoShare of the lit colours.
 u32 gUnlit[4];
+f32 gAoShares[4];
 
 // The corners' lit colours, gUnlit the colours before. Whether the vertex shader lights them instead.
-__attribute__((noinline)) bool LightCorners(Vert* pVerts, s32 count, u8 shade, bool lit, bool shadowLit, bool perPixel)
+__attribute__((noinline)) bool LightCorners(Vert* pVerts, s32 count, u8 shade, bool lit, bool shadowLit, bool perPixel, bool tinted,
+                                            bool occluded)
 {
     PORT_PROF(kPrimLight);
     PORT_PROF_COUNT(kLitPrims, 1);
@@ -788,16 +804,31 @@ __attribute__((noinline)) bool LightCorners(Vert* pVerts, s32 count, u8 shade, b
     {
         UploadLights();
     }
-    const bool shaderLit = lit && !perPixel && gShaderLights && (!gFarLights || NearLights(pVerts + 4, count, gShaderLightsEnd) == 0);
+    const bool shaderLit = lit && !perPixel && !tinted && gShaderLights && (!gFarLights || NearLights(pVerts + 4, count, gShaderLightsEnd) == 0);
     const u32 numNear = (lit && !shaderLit) || (shadowLit && !perPixel) ? NearLights(pVerts + 4, count) : 0;
     if (lit)
     {
         for (s32 i = 0; i < count; i++)
         {
             gUnlit[i] = pVerts[i].diff;
-            if (!shaderLit)
+            if (shaderLit)
             {
-                pVerts[i].diff = LightVertex(pVerts[i + 4], shade, pVerts[i].diff, numNear);
+                continue;
+            }
+            f32* pAoShare = occluded ? &gAoShares[i] : NULL;
+            if (tinted)
+            {
+                const u32 light = LightVertex(pVerts[i + 4], shade, 0xFFFFFFu, numNear, pAoShare, true);
+                u32 colour = gUnlit[i] & 0xFF000000u;
+                for (s32 k = 0; k < 24; k += 8)
+                {
+                    colour |= (((gUnlit[i] >> k) & 0xFF) * ((light >> k) & 0xFF) / 255) << k;
+                }
+                pVerts[i].diff = colour;
+            }
+            else
+            {
+                pVerts[i].diff = LightVertex(pVerts[i + 4], shade, pVerts[i].diff, numNear, pAoShare);
             }
         }
     }
@@ -821,8 +852,11 @@ __attribute__((noinline)) bool LightCorners(Vert* pVerts, s32 count, u8 shade, b
     return shaderLit;
 }
 
-void RenderVertsUnturned(u32 flags, STexture* pTexture, Vert* pVerts, s32 count, u32 baseColour)
+// pOwn: a texture of the port's own instead of pTexture, its UVs normalised.
+void RenderVerts(u32 flags, STexture* pTexture, Vert* pVerts, s32 count, u32 baseColour, RTexture* pOwn = NULL)
 {
+    PORT_PROF_PRIM(kPrim);
+    PORT_PROF_COUNT(kPrims, 1);
     if (gTraceScene && gSceneCount == gTraceScene)
     {
         Trace("draw", flags, pTexture, pVerts, count, baseColour);
@@ -856,12 +890,16 @@ void RenderVertsUnturned(u32 flags, STexture* pTexture, Vert* pVerts, s32 count,
     }
 
     PORT_PROF_SECTION(kPrimResolve);
-    RTexture* pTex = pTexture ? Resolve(pTexture, (flags & (FLAG_BLEND_ADD | FLAG_BLEND_ALPHA | FLAG_COLOUR_KEY)) ? kAlpha : kOpaque) : 0;
+    RTexture* pTex = pOwn;
+    if (!pTex && pTexture)
+    {
+        pTex = Resolve(pTexture, (flags & (FLAG_BLEND_ADD | FLAG_BLEND_ALPHA | FLAG_COLOUR_KEY)) ? kAlpha : kOpaque);
+    }
     const s32 w = pTexture && pTexture->field_E_width ? pTexture->field_E_width : 1;
     const s32 h = pTexture && pTexture->field_10_height ? pTexture->field_10_height : 1;
     const f32 texW = (f32)w;
     const f32 texH = (f32)h;
-    const bool image = pTexture && Data(pTexture) && Data(pTexture)->mImage;
+    const bool image = pOwn || (pTexture && Data(pTexture) && Data(pTexture)->mImage);
     const f32 slotScale = image ? 1.0f : 1.0f / (f32)SlotSize(w, h);
     const f32 scaleU = image ? 1.0f / texW : slotScale;
     const f32 scaleV = image ? 1.0f / texH : slotScale;
@@ -906,11 +944,20 @@ void RenderVertsUnturned(u32 flags, STexture* pTexture, Vert* pVerts, s32 count,
         }
     }
     const bool fullAmbient = gAmbient[0] == 255.0f && gAmbient[1] == 255.0f && gAmbient[2] == 255.0f;
-    const bool lit = (flags & FLAG_LIGHTING) && !fullAmbient;
+    const bool tinted = (flags & FLAG_TINTED) != 0;
+    // Particles take the lights even at full ambient, where the smoke's own are the only ones (port_AddSmokeLight).
+    const bool lit = (flags & FLAG_LIGHTING) && (!fullAmbient || (tinted && gNumLights));
     const bool shadowLit = softShadow && !fullAmbient;
     const bool perPixel = (lit || shadowLit) && gRenderer->Options().mPerPixelLighting;
+    // Ambient occlusion needs world positions: those of FLAG_LIGHTING draws, and the game's tiles and sprites at NOON.
+    const bool occluded = gAoStrength > 0.0f && ((flags & FLAG_LIGHTING) || pVerts == gpGameVerts[0] || pVerts == gpGameVerts[1]) &&
+                          !softShadow && !(flags & FLAG_INTERNAL_BLIT);
+    if (occluded)
+    {
+        gAoShares[0] = gAoShares[1] = gAoShares[2] = gAoShares[3] = 1.0f;
+    }
     PORT_PROF_END();
-    const bool shaderLit = (lit || shadowLit) && LightCorners(pVerts, count, shade, lit, shadowLit, perPixel);
+    const bool shaderLit = (lit || shadowLit) && LightCorners(pVerts, count, shade, lit, shadowLit, perPixel, tinted, occluded);
     PORT_PROF_SECTION(kPrimVerts);
     if (perPixel && gLightsDirty)
     {
@@ -960,20 +1007,27 @@ void RenderVertsUnturned(u32 flags, STexture* pTexture, Vert* pVerts, s32 count,
         r.v = pVerts[i].v * scaleV;
         if (vertexLights)
         {
-            r.wx = pVerts[i + 4].x;
-            r.wy = pVerts[i + 4].y;
-            r.wz = pVerts[i + 4].z;
             r.unlit = ArgbToRgba(gUnlit[i]);
             r.shade = shade / 255.0f;
-            r.lit = 1.0f;
+            r.lit = tinted ? 2.0f : 1.0f;
         }
         else
         {
-            r.wx = r.wy = r.wz = 0.0f;
             r.unlit = 0;
             r.shade = 0.0f;
             r.lit = 0.0f;
         }
+        if (vertexLights || occluded)
+        {
+            r.wx = pVerts[i + 4].x;
+            r.wy = pVerts[i + 4].y;
+            r.wz = pVerts[i + 4].z;
+        }
+        else
+        {
+            r.wx = r.wy = r.wz = 0.0f;
+        }
+        r.ao = occluded ? gAoShares[i] : 0.0f;
     }
     if (gTraceScene && gSceneCount == gTraceScene)
     {
@@ -981,81 +1035,12 @@ void RenderVertsUnturned(u32 flags, STexture* pTexture, Vert* pVerts, s32 count,
     }
     PORT_PROF_END();
     gRenderer->DrawFan(sFan, count, pTex, state);
+    if (gHeatLevel > 0.0f)
+    {
+        const RVertex tris[6] = {sFan[0], sFan[1], sFan[2], sFan[0], sFan[2], sFan[count - 1]};
+        gRenderer->AddHeat(tris, count == 4 ? 6 : 3, pTex, gHeatLevel);
+    }
     gGlobals.mNumPolysDrawn += count - 2;
-}
-
-// A screen point at depth d moved, turned and tilted: the eye stays, so the depth changes.
-void TurnPoint(f32 x, f32 y, f32 d, f32* pX, f32* pY, f32* pD)
-{
-    const ViewTurn& t = gViewTurn;
-    const f32 dx = x + t.mTx - t.mCx;
-    const f32 dy = y + t.mTy - t.mCy;
-    const f32 rx = t.mCos * dx - t.mSin * dy;
-    const f32 ry = t.mSin * dx + t.mCos * dy;
-    *pD = d * t.mCosP - ry * d / t.mScale * t.mSinP;
-    const f32 k = d / *pD;
-    *pX = t.mCx + rx * k;
-    *pY = t.mCy + (ry * t.mCosP + t.mScale * t.mSinP) * k;
-}
-
-// Turned in place and put back: the game draws some vertices twice (a car's damage over its sprite).
-void RenderVerts(u32 flags, STexture* pTexture, Vert* pVerts, s32 count, u32 baseColour)
-{
-    PORT_PROF_PRIM(kPrim);
-    PORT_PROF_COUNT(kPrims, 1);
-    PORT_PROF_SECTION(kPrimTurn);
-    if (gViewTurn.mKind == kTurnOff || (flags & (FLAG_INTERNAL_BLIT | FLAG_FIT_TO_TEXTURE)) || count < 3 || count > 4 ||
-        pVerts[0].z <= 0.0f)
-    {
-        RenderVertsUnturned(flags, pTexture, pVerts, count, baseColour);
-        return;
-    }
-    f32 keep[4][3];
-    f32 nearest = 1e30f;
-    for (s32 i = 0; i < count; i++)
-    {
-        keep[i][0] = pVerts[i].x;
-        keep[i][1] = pVerts[i].y;
-        keep[i][2] = pVerts[i].z;
-    }
-    if (gViewTurn.mKind != kTurnWorld && count == 4)
-    {
-        // The centre goes where the view puts it; the corners keep their shape, turned and scaled as there.
-        const f32 mx = (pVerts[0].x + pVerts[1].x + pVerts[2].x + pVerts[3].x) / 4;
-        const f32 my = (pVerts[0].y + pVerts[1].y + pVerts[2].y + pVerts[3].y) / 4;
-        const f32 d = gViewTurn.mKind == kTurnMarkers ? gViewTurn.mMarkerDepth : 1.0f / pVerts[0].z;
-        f32 x, y;
-        TurnPoint(mx, my, d, &x, &y, &nearest);
-        const f32 k = d / nearest;
-        for (s32 i = 0; i < count; i++)
-        {
-            const f32 ox = keep[i][0] - mx;
-            const f32 oy = keep[i][1] - my;
-            pVerts[i].x = x + k * (gViewTurn.mCos * ox - gViewTurn.mSin * oy);
-            pVerts[i].y = y + k * (gViewTurn.mSin * ox + gViewTurn.mCos * oy);
-            pVerts[i].z = gViewTurn.mKind == kTurnMarkers ? keep[i][2] : 1.0f / nearest;
-        }
-    }
-    else
-    {
-        for (s32 i = 0; i < count; i++)
-        {
-            f32 depth;
-            TurnPoint(keep[i][0], keep[i][1], 1.0f / keep[i][2], &pVerts[i].x, &pVerts[i].y, &depth);
-            pVerts[i].z = 1.0f / depth;
-            nearest = depth < nearest ? depth : nearest;
-        }
-    }
-    if (nearest >= kNearDepth)
-    {
-        RenderVertsUnturned(flags, pTexture, pVerts, count, baseColour);
-    }
-    for (s32 i = 0; i < count; i++)
-    {
-        pVerts[i].x = keep[i][0];
-        pVerts[i].y = keep[i][1];
-        pVerts[i].z = keep[i][2];
-    }
 }
 
 void DrawColouredQuad(f32 l, f32 t, f32 r, f32 b, u32 argb)
@@ -1078,6 +1063,7 @@ void DrawColouredQuad(f32 l, f32 t, f32 r, f32 b, u32 argb)
         v[i].unlit = 0;
         v[i].shade = 0.0f;
         v[i].lit = 0.0f;
+        v[i].ao = 0.0f;
     }
     gRenderer->DrawTriangles(v, 6, 0, 0);
 }
@@ -1138,8 +1124,15 @@ GBH_EXPORT u32 GTA2_CC gbh_InitDLL(SVideo* pVideo)
     }
     gRenderer = pHeader->mRenderer;
     gFlipCounter = pHeader->mFlipCounter;
+    gAoResend = gpAoCells != NULL;
     gCmd.Init("gl");
     return 1;
+}
+
+// The renderer was made again on a new context: the occlusion grid it had goes to it again.
+void port_GbhContextRestored()
+{
+    gAoResend = gpAoCells != NULL;
 }
 
 GBH_EXPORT void GTA2_CC gbh_CloseDLL()
@@ -1188,14 +1181,25 @@ GBH_EXPORT void GTA2_CC gbh_BeginScene()
 #endif
     if (gRenderer)
     {
+        if (gAoResend)
+        {
+            gAoResend = false;
+            gRenderer->SetOcclusion(gpAoCells, gAoSize[0], gAoSize[1], gAoSize[2], gAoStrength);
+        }
         gRenderer->BeginScene();
     }
 }
+
+void (*gPortSceneOverlay)();
 
 GBH_EXPORT void GTA2_CC gbh_EndScene()
 {
     if (gRenderer)
     {
+        if (gPortSceneOverlay)
+        {
+            gPortSceneOverlay(); // the touch controls, over the frontend's frames and the game's
+        }
         gRenderer->EndScene();
         gGlobals.mNumBatchFlushes = gRenderer->GetDrawCallCount();
     }
@@ -1229,10 +1233,6 @@ GBH_EXPORT void GTA2_CC gbh_SetWindow(f32 left, f32 top, f32 right, f32 bottom)
     gWindow[1] = top;
     gWindow[2] = right;
     gWindow[3] = bottom;
-    if (gRenderer)
-    {
-        gRenderer->SetClipRect(left, top, right, bottom);
-    }
 }
 
 GBH_EXPORT u32 GTA2_CC gbh_ConvertColour(u8 r, u8 g, u8 b)
@@ -1437,26 +1437,33 @@ void port_LampLight(f32 dx, f32 dy, f32 width)
     }
 }
 
-// The CHINATOWN camera (port/src/view.hpp): the world drawn turned and tilted while on.
-void port_SetViewTurn(s32 kind, f32 cx, f32 cy, f32 c, f32 s, f32 tx, f32 ty, f32 cosP, f32 sinP, f32 scale, f32 markerDepth)
-{
-    gViewTurn.mKind = kind;
-    gViewTurn.mCx = cx;
-    gViewTurn.mCy = cy;
-    gViewTurn.mCos = c;
-    gViewTurn.mSin = s;
-    gViewTurn.mTx = tx;
-    gViewTurn.mTy = ty;
-    gViewTurn.mCosP = cosP;
-    gViewTurn.mSinP = sinP;
-    gViewTurn.mScale = scale > 0.0f ? scale : 1.0f;
-    gViewTurn.mMarkerDepth = markerDepth;
-}
-
 GBH_EXPORT void GTA2_CC gbh_SetAmbient(f32 ambient)
 {
     gAmbient[0] = gAmbient[1] = gAmbient[2] = ambient * 255.0f;
     gLightsDirty = true;
+}
+
+// The map's solid blocks (port/src/ambient_occlusion.cpp), width x height x depth bytes, x fastest, 255 solid;
+// strength is how much of the ambient light the most occluded surfaces lose. NULL blocks only set the strength.
+void port_SetOcclusion(const u8* pCells, s32 width, s32 height, s32 depth, f32 strength)
+{
+    gAoStrength = strength;
+    if (pCells)
+    {
+        gpAoCells = pCells;
+        gAoSize[0] = width, gAoSize[1] = height, gAoSize[2] = depth;
+    }
+    if (gRenderer)
+    {
+        gRenderer->SetOcclusion(pCells, width, height, depth, strength);
+    }
+}
+
+// The game's tile and sprite vertex arrays, for ambient occlusion without LIGHTING's flag.
+void port_SetGameVerts(const void* pTileVerts, const void* pSpriteVerts)
+{
+    gpGameVerts[0] = pTileVerts;
+    gpGameVerts[1] = pSpriteVerts;
 }
 
 // The level's ambient light in colour, and the scale of the lights added after it.
@@ -1467,6 +1474,56 @@ void port_SetAmbient(f32 r, f32 g, f32 b, f32 lights)
     gAmbient[2] = b * 255.0f;
     gLightScale = lights;
     gLightsDirty = true;
+}
+
+// The heat of the sprite about to be drawn (port/src/heat_haze.cpp): above 0, flames that go into the heat mask.
+void port_HeatLevel(f32 level)
+{
+    gHeatLevel = level;
+}
+
+// Whether lit draws take their light per pixel (FIRE SMOKE trims its particles' quads only then).
+bool port_PerPixelLighting()
+{
+    return gRenderer && gRenderer->Options().mPerPixelLighting;
+}
+
+// FIRE SMOKE's lights (port/src/lights.cpp's SmokeLights), for the particles only: kept at their brightness
+// whatever the DAY-NIGHT CYCLE's fade of the lights, and with a ceiling no world surface is under.
+void port_AddSmokeLight(SLight* pLight)
+{
+    gbh_AddLight(pLight);
+    if (gLightAdded)
+    {
+        LightInternal& l = gLights[gNumLights - 1];
+        l.mBrightness = (pLight->field_0 & 0xFF) / 255.0f;
+        l.mCeiling = kSmokeOnly;
+    }
+}
+
+// The last frame's smoke lights out of the list (the game resets its own only when it has LIGHTING).
+void port_ClearSmokeLights()
+{
+    u32 kept = 0;
+    for (u32 i = 0; i < gNumLights; i++)
+    {
+        if (gLights[i].mCeiling != kSmokeOnly)
+        {
+            gLights[kept++] = gLights[i];
+        }
+    }
+    gLightsDirty = gLightsDirty || kept != gNumLights;
+    gNumLights = kept;
+}
+
+// HEAT HAZE (port/src/heat_haze.cpp) over the flames drawn so far.
+void port_Haze(f32 texel, f32 worldX, f32 worldY, f32 time, f32 amplitude, f32 ripple, f32 speed, f32 rise)
+{
+    if (gRenderer)
+    {
+        const RHazeParams params = {texel, worldX, worldY, time, amplitude, ripple, speed, rise};
+        gRenderer->DrawHaze(params);
+    }
 }
 
 // Converted at the next scene rather than on its first draw, as draws with alpha take it: the render options may
@@ -1551,6 +1608,173 @@ void port_DrawReticle(f32 x, f32 y, f32 size, f32 alpha)
     }
     const RVertex tris[6] = {v[0], v[1], v[2], v[0], v[2], v[3]};
     gRenderer->DrawTriangles(tris, 6, spTex, RS_BLEND_ALPHA | RS_FILTER_LINEAR);
+}
+
+// Triangles from x, y, u, v in pXyuv and a colour (bytes r, g, b, a) per vertex, in batches of whole triangles.
+static void DrawXyuv(RTexture* pTex, u32 state, const f32* pXyuv, const u32* pColours, s32 count)
+{
+    const s32 kBatch = 96;
+    RVertex v[kBatch];
+    for (s32 start = 0; start < count; start += kBatch)
+    {
+        const s32 n = count - start < kBatch ? count - start : kBatch;
+        memset(v, 0, sizeof(v));
+        for (s32 i = 0; i < n; i++)
+        {
+            const f32* p = &pXyuv[(start + i) * 4];
+            v[i].x = p[0];
+            v[i].y = p[1];
+            v[i].u = p[2];
+            v[i].v = p[3];
+            v[i].rhw = 1.0f;
+            v[i].rgba = pColours[start + i];
+        }
+        gRenderer->DrawTriangles(v, n, pTex, state);
+    }
+}
+
+namespace
+{
+// The port's own pictures: first those of port/src/welcome.cpp, port/src/prompts.cpp and port/src/touch_controls.cpp
+// (port_DrawPicture), then the MINIMAP's (port_DrawMinimap, two per PortMinimap slot, one per scale). A texture is
+// uploaded from its pixels the first time and again when their version changes.
+const s32 kNumPictures = 7;
+const s32 kNumMinimapTextures = 64;
+RTexture* gPictures[kNumPictures + kNumMinimapTextures];
+u32 gPictureVersions[kNumPictures + kNumMinimapTextures];
+IRenderer* gPicturesOwner;
+
+RTexture* Picture(s32 i, s32 width, s32 height, const u32* pRgba, u32 version)
+{
+    if (gPicturesOwner != gRenderer)
+    {
+        memset(gPictures, 0, sizeof(gPictures));
+        gPicturesOwner = gRenderer;
+    }
+    if (pRgba && (!gPictures[i] || gPictureVersions[i] != version))
+    {
+        if (!gPictures[i])
+        {
+            gPictures[i] = gRenderer->CreateTexture();
+        }
+        gRenderer->UploadTexture(gPictures[i], width, height, pRgba, RMIP_ALPHA);
+        gPictureVersions[i] = version;
+    }
+    return gPictures[i];
+}
+} // namespace
+
+// Triangles with a colour (bytes r, g, b, a) per vertex and x, y, u, v from pXyuv, of a picture uploaded from
+// pRgba (RGBA8, top row first) the first time, or with no texture for slot -1; none without pixels. Nearest: texels
+// copied as they are, for a picture at a whole multiple of its size on whole pixels.
+void port_DrawPicture(s32 slot, s32 width, s32 height, const u32* pRgba, const f32* pXyuv, const u32* pColours, s32 count, bool nearest)
+{
+    if (!gRenderer || slot >= kNumPictures)
+    {
+        return;
+    }
+    RTexture* pTex = slot >= 0 ? Picture(slot, width, height, pRgba, 0) : NULL;
+    if (slot < 0 || pTex)
+    {
+        DrawXyuv(pTex, RS_BLEND_ALPHA | (nearest ? RS_PIXEL_EXACT | RS_TEXELS : RS_FILTER_LINEAR), pXyuv, pColours, count);
+    }
+}
+
+void port_FreePictures()
+{
+    for (s32 i = 0; i < kNumPictures && gRenderer == gPicturesOwner && gRenderer; i++)
+    {
+        if (gPictures[i])
+        {
+            gRenderer->FreeTexture(gPictures[i]);
+        }
+        gPictures[i] = NULL;
+    }
+}
+
+// Triangles as port_DrawPicture's, of a minimap texture uploaded again when its version changes.
+void port_DrawMinimap(s32 slot, s32 width, s32 height, const u32* pRgba, u32 version, const f32* pXyuv, const u32* pColours, s32 count)
+{
+    if (!gRenderer || slot >= kNumMinimapTextures || count <= 0)
+    {
+        return;
+    }
+    RTexture* pTex = slot >= 0 ? Picture(kNumPictures + slot, width, height, pRgba, version) : NULL;
+    if (slot < 0 || pTex)
+    {
+        DrawXyuv(pTex, RS_BLEND_ALPHA | RS_FILTER_LINEAR, pXyuv, pColours, count);
+    }
+}
+
+// What the minimap draws next is clipped to that rectangle (left, top, right, bottom), or with NULL not at all.
+void port_ClipMinimap(const f32* pRect)
+{
+    if (gRenderer)
+    {
+        if (pRect)
+        {
+            gRenderer->SetClipRect(pRect[0], pRect[1], pRect[2], pRect[3]);
+        }
+        else
+        {
+            gRenderer->SetClipRect(0, 0, FLT_MAX, FLT_MAX);
+        }
+    }
+}
+
+namespace
+{
+// The port's particle textures (port/src/fire_smoke.cpp), by slot.
+const s32 kNumParticleTextures = 2;
+RTexture* gParticleTextures[kNumParticleTextures];
+u32 gParticleVersions[kNumParticleTextures];
+IRenderer* gParticleTexturesOwner;
+} // namespace
+
+// Quads of a particle texture uploaded from pRgba (RGBA8, top row first) the first time and again when its version
+// changes: per quad, four corners of
+// x, y (screen), u, v and the world position x, y, z in blocks; a colour (ARGB) each. Alpha blended in that colour,
+// lit as the world's sprites are (FLAG_TINTED), or additive and unlit.
+void port_DrawParticles(s32 slot, s32 width, s32 height, const u32* pRgba, u32 version, const f32* pCorners, const u32* pColours,
+                        s32 count, bool additive)
+{
+    if (!gRenderer || slot < 0 || slot >= kNumParticleTextures)
+    {
+        return;
+    }
+    if (gParticleTexturesOwner != gRenderer)
+    {
+        memset(gParticleTextures, 0, sizeof(gParticleTextures));
+        gParticleTexturesOwner = gRenderer;
+    }
+    if (!gParticleTextures[slot] || gParticleVersions[slot] != version)
+    {
+        if (!gParticleTextures[slot])
+        {
+            gParticleTextures[slot] = gRenderer->CreateTexture();
+        }
+        gRenderer->UploadTexture(gParticleTextures[slot], width, height, pRgba, RMIP_ALPHA);
+        gParticleVersions[slot] = version;
+    }
+    const u32 flags = FLAG_VERTEX_DIFFUSE | (additive ? FLAG_BLEND_ADD : FLAG_BLEND_ALPHA | FLAG_LIGHTING | FLAG_TINTED);
+    for (s32 q = 0; q < count; q++)
+    {
+        Vert v[8] = {};
+        for (s32 i = 0; i < 4; i++)
+        {
+            const f32* c = &pCorners[(q * 4 + i) * 7];
+            v[i].x = c[0];
+            v[i].y = c[1];
+            v[i].z = 1.0f;
+            v[i].diff = pColours[q];
+            v[i].u = c[2];
+            v[i].v = c[3];
+            v[i + 4].x = c[4];
+            v[i + 4].y = c[5];
+            v[i + 4].z = c[6];
+        }
+        RenderVerts(flags, NULL, v, 4, 255, gParticleTextures[slot]);
+    }
 }
 
 GBH_EXPORT void GTA2_CC gbh_DrawQuad(s32 flags, STexture* pTexture, Vert* pVerts, s32 baseColour)
@@ -1818,7 +2042,7 @@ const int kGbhExportCount = sizeof(kGbhExports) / sizeof(kGbhExports[0]);
 // The 3DS map cache (port/3ds/map_cache.cpp) draws tiles it built once, as gbh_DrawTile would draw them now.
 IRenderer* port_MapCacheRenderer()
 {
-    return gViewTurn.mKind == kTurnOff ? gRenderer : 0;
+    return gRenderer;
 }
 
 // Null unless converted and in memory: converting a whole chunk's textures at once would stall the frame.
