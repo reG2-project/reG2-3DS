@@ -156,8 +156,9 @@ stations come from zone names, an educated guess.
 
 ## Device frames for the 3DS bottom screen
 
-The 3DS bottom screen draws frame J, the police scanner, around its minimap (`port/3ds/minimap.cpp`,
-`port/docs/3ds.md`, Renderer); I, the other candidate, and E stay here. The minimap sits under the respect
+The 3DS bottom screen first drew frame J, the police scanner, around a minimap of its own; it now draws main's
+minimap and its skins (`port/src/minimap.cpp`, `port/docs/3ds.md`, Renderer). This section keeps the study; I,
+the other candidate, and E stay here. The minimap sits under the respect
 meters, the status row and the pager, at 1:1 in a 110x110 slot. Both frames are dark, industrial electronic
 devices of GTA2's 1999 city, in clean moulded plastic and anodised metal of the respect meters' rim colour (a
 dark warm brown, about `#382b1d` lit flat, `#1f1810` to `#67503a` across its bevels), with small saturated
@@ -180,7 +181,7 @@ clean but charcoal and black (8f85f0e9), which sat apart from the HUD's browns.
 The status lamps show game state: the frame has them as unlit glass, and `lamp_<name>_1x.png` is each one lit in
 white glass, which the game draws over it with the state's colour as the vertex colour.
 
-They are drawn for the game's 9-slice (`DrawFrame` in `port/3ds/minimap.cpp`) rather than as fixed images:
+They were drawn for a 9-slice (the 3DS's former minimap) rather than as fixed images:
 square corners `cap` px, each edge one strip of `rib` px from `rib_x` repeated, a centred tab on the top edge
 (and on the bottom one for I), the map `inset` px inside, the same 13 px as E, so the map keeps its 84 px
 (21 blocks). Edge details repeat every 4 px and the assets' edges are rebuilt from their strips, so the PNG is
@@ -193,16 +194,9 @@ relative to their anchor piece:
 | I | 110x110 | 18 | 18, 12 | 35, 40 | 35, 40 | 13 | top tab, 40, 3, 10x7 |
 | J | 110x110 | 20 | 20, 12 | 33, 44 | | 13 | gang: top tab, 45, 2, 20x9; hostile: top right corner, 99, 4, 7x7 |
 
-In the game, for J:
-
-- `port/3ds/CMakeLists.txt` embeds its `frame_1x.png` and its two lamps; `minimap.cpp` takes `kCap`, `kRibX`,
-  `kRib`, `kTabX`, `kTabW`, `kTube` (the inset) and the lamps' places from `nine.json`.
-- The atlas stays 128x128: the 110 px frame, a clear column and the 11 px arrow, the lamps under the frame.
-  The wide row (`GTA2_3DS_MINIMAP=wide`, 316x110) takes 61 quads with the 12 px strip, under `DrawFrame`'s 160.
-- The pause map's zoom buttons are 40x40 squares of the frame without the tab: J's 20 px corners meet, leaving
-  E's 14 px hole for the glyph, with the corners' screw, lamp (unlit) and knobs.
-- I would need a bottom tab in `DrawFrame` (the bottom edge drawn like the top one, around a tab from `h - cap`)
-  and its one lamp placed from the top tab.
+The 3DS's own minimap drew J this way (embedded `frame_1x.png` and lamps, a 128x128 atlas, the wide row in 61
+quads); main's police scanner skin is its 100x100 version, which the shared minimap stretches along a plain column
+for the wide row instead.
 
 `tools/make_frames.py` renders them (and this preview) without game data. The candidates were compared in
 Azahar on Downtown's bottom screen through a temporary frame switch; the captures and `tools/compare_frames.py`'s

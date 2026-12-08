@@ -186,78 +186,35 @@ texture, 2 draws per frame). The world stays on the top screen, with the zone an
 texts, big messages and arrows. The frontend and the pause menu stay on the top screen, legible but small
 (4 to 5 pixels high); the bottom screen is black in the frontend and shows the city's map in the pause menu.
 
-The bottom screen's last row holds the brief on the left and a minimap on the right (`port/3ds/minimap*`):
-the police scanner frame J of the design study (`port/docs/minimap`), north up, 21x21 blocks around the
-player at 4 pixels per block. It is meant to be fair, so it shows little, and every colour and icon on it comes
-from the city's style:
+The bottom screen's last row holds the brief on the left and the minimap on the right: main's MINIMAP and pause
+menu MAP (`port/src/minimap*`, `city_map.cpp`, `pause_menu.cpp`), the same code and art as on the PC. The HUD draws
+them in two more HUD screen groups (`PortHudScreen::kMinimap`, `kMap`), in the bottom screen's pixels where the
+renderer gives them a place (`IRenderer::HudScreenPlace`): the minimap at 100x100 bottom right, the police scanner's
+art pixel for pixel (MINIMAP STYLE picks it or the round radar, which is scaled to fit). `GTA2_3DS_MINIMAP=wide`
+gives it the whole row while no brief shows, the scanner's frame stretched along a plain column; `off` leaves it out
+and gives the row to the brief. MINIMAP and MINIMAP ONLY are not in the 3DS's settings: the minimap is the layout's,
+and the game's arrows stay on the top screen.
 
-- the ground in the mean colour of each block's lid tile, lighter as the block stands taller, with the
-  study's rims and shadows; where no block has a lid, and around the city, the mean colour of the city's
-  water tiles;
-- the gangs the respect meters show: each territory's edge (the map's gang zones) dashed in the gang's
-  colour, with a shade outside it, so a territory shows before the player walks in; the territory the
-  player is in under a light tint of that colour. A gang's colour is the bright half of the arrow that
-  points to its phones (user sprite `arrow`, `Hud_Arrow::DrawArrow`);
-- the player's arrow, along the ped's (or its car's) heading: a heading a moves by (sin a, cos a), so 0
-  faces down the map;
-- inside a territory, that gang's phones, under the rules of the game's own phone arrows
-  (`Hud_Arrow::CheckVisibility`): only inside the territory, not on a mission or in an arrow blocker zone,
-  a mission phone only once the player has the respect it asks for, answered phones left out. A mission
-  phone is the pip of the game's phone arrows (user sprites 8 to 10: yellow, green, red), the info phone
-  the gang's respect meter icon (user sprite 63 + arrow). A phone off the map is the game's phone arrow
-  in the gang's colour on the map's edge, turned towards it, with its pip (none for the info phone), as
-  the top screen draws it;
-- each gang's respect meter icon at the nearest block of its territory, or on the map's edge in its
-  direction, but for the gang whose territory the player is in;
-- the church where the player saves, at the middle of the area of each `DO_SAVE_GAME` command of the
-  city's script (found once per script among its commands, one per city), or on the map's edge in its
-  direction, also during missions. Its icon is the pause menu font's `+` (`gStylePauseFont`) cut into a
-  Latin cross: arms one texel shorter than the stem is wide, the foot twice as long, with a shade around.
+While the pause menu is open, the bottom screen shows main's MAP page alone, laid out for 320x240 as for any screen
+(map, key, the zoom and back-to-you buttons, the stylus's hints), and the menu on the top screen has no MAP entry.
+The stylus is its pointer (`IRenderer::HudScreenPointer`, `hidTouchRead`): a drag moves the map, a tap on it sets or
+clears the waypoint, a tap on a button zooms or comes back to the player, as the mouse on the PC; the circle pad and
+buttons stay the menu's. SDL's 3DS driver makes mouse events of touches only for a window full screen on the bottom
+screen, which the game has none of, so touches reach the MAP and nothing else.
 
-The frame has two lamps, dark outside any territory. Inside one, the lens in the middle of its light bar, right of
-the N, is lit in that gang's colour at full brightness, and the small lamp top right in the colour of the respect
-meter's red lamp when the gang hates the player (respect -20 and under, where the meter shows its minus sign),
-else its green lamp (user sprites 48 and 46, their mean colour at full brightness). The frame holds the lamps as
-unlit glass, and a lit white sprite of each in the atlas is drawn over it with its colour. The gang and its respect
-come with the rest of the minimap's state, read once a frame (`MinimapGame::View`), so the bottom screen redraws
-only when a lamp changes.
-
-Nothing else: no pickups, hidden weapons, secret tokens, frenzies, garages or mission targets.
-Arrows and icons are drawn at half size, as the bottom screen draws the HUD, pips and the cross at full
-size. The only colours of the port's own are shades (black with alpha: rims, shadows, the frame's shadow,
-the edges' shade, the cross's) and the frame, its lit lamps and the player arrow, original art embedded at build
-time from the study's PNGs by `embed_png.py`. The player arrow is drawn turned and filtered, so the atlas keeps a
-clear column between it and the frame.
-
-The map is built once per city from the map and tiles in memory (about 200 ms in Azahar's Old 3DS mode,
-330 KB of heap while it runs) into a 512x512 RGB565 texture filled in place, 2x2 texels per block (512 KB
-of linear memory). The territory edges are a 256x256 RGBA4 texture (128 KB, built when the gangs are set
-up, about 20 ms), the light tint over the player's territory a 256x256 A8 texture (64 KB) drawn in the
-gang's colour and filled again when the player changes territory (2 to 3 ms) from each block's gang,
-kept in the textures' order (64 KB of heap). The frame, the player's arrow and the lit lamps are a 32 KB atlas, the
-game's sprites for the markers a 32 KB RGBA8 sheet made per city (the cross's shade has partial alpha).
-The game's headers and the renderer's clash, so `minimap_game.cpp` reads the game and `minimap.cpp` draws.
-`GTA2_3DS_MINIMAP=wide` gives the map the whole row while no brief shows; `off` leaves it out and gives the
-row to the brief.
-
-While the pause menu is open, the bottom screen shows the whole city instead of the HUD
-(`Minimap::UpdatePause`, `DrawPause`): the same layers and markers from the same textures, the map scaled
-through its UVs at 1, 2 (the default), 4 or 8 pixels per block, centred on the player as the menu opens.
-A marker off the screen goes on its edge, on the ray from the screen's middle. Dragging the stylus pans it
-(`hidTouchRead`), held within the city, which stays in the middle at 1 pixel per block where it is narrower
-than the screen. Two buttons bottom right, squares of the frame (its corners) around the pause font's `+` and its
-bar for the `-` (the font has none), zoom on a press, sunk while held and dimmed at the last zoom; the zoom
-stays for the next pause. Under 2 pixels per block the map is filtered, so a pixel is the mean of a block's
-2x2 texels. It adds no texture: the two glyphs go in the markers' sheet. It is drawn in every frame in
-which it changes, to follow the stylus. SDL's 3DS driver makes mouse events of touches only for a window full
-screen on the bottom screen, which the game has none of, so touches reach neither the game nor the menu.
+The level's map picture has 2x2 texels per block on the 3DS (`kTexelsPerBlock`, 512x512, 1 MB of heap; the renderer
+stores the opaque picture as RGB565 with its mip levels, about 680 KB of linear memory), built while the level loads
+(about 350 ms in Azahar's Old 3DS mode, the art's PNGs 66 ms once), its texture uploaded then too (about 70 ms). The MAP's
+own picture, territories tinted, is built as the pause menu first opens in a level (about 90 ms) and kept while the
+territories stay the same. In game the heap holds about 1.8 MB more than with the 3DS's former minimap, 2.9 MB once
+the MAP opened. The logic step updates the places explored, the pins (every 60 steps, the script's churches and
+garages read once per script) and the waypoint's arrow: 0.007 ms a step on average.
 
 The bottom screen is drawn only when what it shows changed, in every other frame at most (15 per second at
-30): a signature of the HUD's batches (vertices, textures and their uploads, states), its panels, the
-brief's scroll and the minimap's state (the player's position to the pixel, heading in 64 steps, gang and
-markers). A change of the minimap alone waits until 100 ms after the last draw (`kMinimapMs`): at 30 frames
-per second it is drawn in every fourth frame (7.5 per second) rather than every other one, as its draw is most
-of the screen's cost; any other change (numbers, the brief, its scroll and face) is drawn at once, with the
+30): a signature of the HUD's batches (vertices, textures and their uploads, states), its panels and the
+brief's scroll, the minimap's batches apart. A change of the minimap alone waits until 100 ms after the last draw
+(`kMinimapMs`): at 30 frames per second it is drawn in every fourth frame (7.5 per second) rather than every other
+one, as it changes in most frames while the player moves; any other change (numbers, the brief, its scroll and face) is drawn at once, with the
 minimap as it then is. citro3d transfers and swaps a screen only when its target was drawn on, so otherwise
 the screen keeps its last frame. The game leaves the bottom screen's HUD draws out of the frames in between
 (`PortHudScreen::Drawn`, `IRenderer::HudScreenDue`). The brief's text, drawn glyph by glyph (136 draws for a long

@@ -52,9 +52,10 @@ Settings, saves and a log (`gta2_log.txt`) end up in `/3ds/gta2/`.
 The game itself plays like the original. The changes are about the screens and the controls:
 
 - the game on the top screen at the 3DS's resolution, the HUD and a minimap on the bottom one
-- the minimap shows territories, phones and the church; two lamps on its frame show whose turf you're in
-  and whether that gang is hostile
-- the pause menu has the city map, which you can drag and zoom with the stylus
+- the minimap is the PC version's: territories, phones, job targets, the church, garages and more once
+  you've been there; two lamps on its frame show whose turf you're in and whether that gang is hostile
+- while the game is paused the bottom screen shows the city map: drag it with the stylus, tap to set a
+  waypoint, zoom with its buttons
 - the 3D slider works
 
 Off unless you turn them on: SHOW FPS, and FRAME LIMIT 60 (New 3DS only).
