@@ -462,12 +462,22 @@ bool RedTexel(s32 k, STexture** ppTexture, f32* pU, f32* pV)
     return false;
 }
 
-// A ground point as the game projects a sprite's corner: the screen's in out, the world's in out[4].
-void GroundVert(const Camera* pCam, f32 wx, f32 wy, f32 z, Vert* out)
+// The camera's projection, as the game projects a sprite's corner.
+struct View
 {
-    const f32 rhw = 1.0f / (pCam->mCurPos.mZ.ToFloat() + (8.0f - z));
-    out->x = pCam->mScreenScale.x.ToFloat() * (wx - pCam->mCurPos.mX.ToFloat()) * rhw + pCam->mScreenPxCenterX;
-    out->y = pCam->mScreenScale.x.ToFloat() * (wy - pCam->mCurPos.mY.ToFloat()) * rhw + pCam->mScreenPxCenterY;
+    f32 mScale, mX, mY, mZ, mCentreX, mCentreY;
+};
+
+f32 Rhw(const View& v, f32 z)
+{
+    return 1.0f / (v.mZ + (8.0f - z));
+}
+
+// A ground point at rhw: the screen's in out, the world's in out[4].
+void GroundVert(const View& v, f32 rhw, f32 wx, f32 wy, f32 z, Vert* out)
+{
+    out->x = v.mScale * (wx - v.mX) * rhw + v.mCentreX;
+    out->y = v.mScale * (wy - v.mY) * rhw + v.mCentreY;
     out->z = rhw;
     out->w = rhw;
     out->spec = 0;
@@ -760,6 +770,16 @@ void DrawGround()
     }
     const f64 now = PortFrameLoop::WorldSeconds();
     const Camera* pCam = gViewCamera;
+    const View view = {pCam->mScreenScale.x.ToFloat(),
+                       pCam->mCurPos.mX.ToFloat(),
+                       pCam->mCurPos.mY.ToFloat(),
+                       pCam->mCurPos.mZ.ToFloat(),
+                       static_cast<f32>(pCam->mScreenPxCenterX),
+                       static_cast<f32>(pCam->mScreenPxCenterY)};
+    const ObjectDefinition* pDef = gObjectDefinitions->GetObjectDefinition(kRedSkid);
+    const sprite_index* pIndex = NULL;
+    STexture* pTexture = NULL;
+    s32 cached = 0;
     // A frame at a time, so that the marks of one texture are drawn at once.
     for (s32 n = 0; n < 3 * kMaxMarks; n++)
     {
@@ -776,26 +796,29 @@ void DrawGround()
         {
             continue;
         }
-        const ObjectDefinition* pDef = gObjectDefinitions->GetObjectDefinition(kRedSkid);
-        const s16 sprite = static_cast<s16>(pDef->mBaseSpriteIdx + frame);
-        const sprite_index* pIndex = SpriteIndex(pDef->mSpriteType, sprite);
-        STexture* pTexture = gTextureCache_15D8->GetSpriteTexture(pDef->mSpriteType, sprite, palette_types_enum::sprites_2, 0);
+        const f32 z = (static_cast<s32>(m.mZ * 64.0f + 0.5f)) / 64.0f;
+        const f32 rhw = Rhw(view, z);
+        if (frame != cached)
+        {
+            const s16 sprite = static_cast<s16>(pDef->mBaseSpriteIdx + frame);
+            pIndex = SpriteIndex(pDef->mSpriteType, sprite);
+            pTexture = gTextureCache_15D8->GetSpriteTexture(pDef->mSpriteType, sprite, palette_types_enum::sprites_2, 0);
+            cached = frame;
+        }
         // As the game draws a skid object: its sprite's length along the track, centred on the mark, 64 texels a block.
         const f32 hw = pIndex->mWidth / 128.0f, hl = pIndex->mHeight / 128.0f;
         const f32 ax = cosf(m.mAngle), ay = sinf(m.mAngle);
         const f32 kx[4] = {-hw, hw, hw, -hw}, ky[4] = {-hl, -hl, hl, hl};
         const f32 u[4] = {0.3f, pIndex->mWidth - 0.3f, pIndex->mWidth - 0.3f, 0.3f};
         const f32 v[4] = {0.3f, 0.3f, pIndex->mHeight - 0.3f, pIndex->mHeight - 0.3f};
-        const f32 z = (static_cast<s32>(m.mZ * 64.0f + 0.5f)) / 64.0f;
-        const f32 rhw = 1.0f / (pCam->mCurPos.mZ.ToFloat() + (8.0f - z));
         Vert verts[8];
         for (s32 i = 0; i < 4; i++)
         {
             // Its length (sprite y) along the track's angle
             const f32 wx = m.mX + ky[i] * ax - kx[i] * ay, wy = m.mY + ky[i] * ay + kx[i] * ax;
             Vert& out = verts[i];
-            out.x = pCam->mScreenScale.x.ToFloat() * (wx - pCam->mCurPos.mX.ToFloat()) * rhw + pCam->mScreenPxCenterX;
-            out.y = pCam->mScreenScale.x.ToFloat() * (wy - pCam->mCurPos.mY.ToFloat()) * rhw + pCam->mScreenPxCenterY;
+            out.x = view.mScale * (wx - view.mX) * rhw + view.mCentreX;
+            out.y = view.mScale * (wy - view.mY) * rhw + view.mCentreY;
             out.z = rhw;
             out.w = rhw;
             out.diff = kTrackAlpha << 24 | 0xFFFFFFu;
@@ -834,6 +857,7 @@ void DrawGround()
         }
         const f32 ax = cosf(pr.mAngle), ay = sinf(pr.mAngle);
         const f32 z = (static_cast<s32>(pr.mZ * 64.0f + 0.5f)) / 64.0f;
+        const f32 rhw = Rhw(view, z);
         for (s32 ty = 0; ty < kFootL; ty++)
         {
             for (s32 tx = 0; tx < kFootW; tx++)
@@ -849,7 +873,7 @@ void DrawGround()
                 {
                     const f32 lx = (tx + (i == 1 || i == 2) - kFootW / 2.0f) / 64.0f;
                     const f32 ly = (ty + (i >= 2) - kFootL / 2.0f) / 64.0f;
-                    GroundVert(pCam, pr.mX + ly * ax - lx * ay, pr.mY + ly * ay + lx * ax, z, &verts[i]);
+                    GroundVert(view, rhw, pr.mX + ly * ax - lx * ay, pr.mY + ly * ay + lx * ax, z, &verts[i]);
                     verts[i].diff = kPrintAlpha << 24 | 0xC0C0C0u;
                     verts[i].u = ru;
                     verts[i].v = rv;
@@ -882,6 +906,7 @@ void DrawGround()
         }
         const f32 ax = cosf(st.mAngle), ay = sinf(st.mAngle);
         const f32 z = (static_cast<s32>(st.mZ * 64.0f + 0.5f)) / 64.0f;
+        const f32 rhw = Rhw(view, z);
         // Its piece of the pool, around the middle.
         const u32 hp = Hash(st.mId, 0xB100D);
         const s32 px = pPool->mWidth / 2 - pDrop->mWidth / 2 + static_cast<s32>(hp % 7) - 3;
@@ -903,7 +928,7 @@ void DrawGround()
                     // The sprite's rows along its way
                     const f32 lx = (tx + (i == 1 || i == 2) - pDrop->mWidth / 2.0f) / 64.0f;
                     const f32 ly = (ty + (i >= 2) - pDrop->mHeight / 2.0f) / 64.0f;
-                    GroundVert(pCam, st.mX + ly * ax - lx * ay, st.mY + ly * ay + lx * ax, z, &verts[i]);
+                    GroundVert(view, rhw, st.mX + ly * ax - lx * ay, st.mY + ly * ay + lx * ax, z, &verts[i]);
                     verts[i].diff = 0xFFFFFFFFu;
                     verts[i].u = ux + 0.5f;
                     verts[i].v = uy + 0.5f;
