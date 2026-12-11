@@ -226,11 +226,12 @@ bool HandleInput(f32 left, f32 top, f32 right, f32 bottom, f32 ui)
 }
 
 // The districts' names in the HUD's text font (the zone name font is hollow, made for a banner), largest first,
-// each at its area's middle clear of other names and the markers, else just above or below; smaller zoomed out.
+// each at its area's middle clear of other names and the markers, else just above or below; smaller zoomed out, but
+// never under the font's own size.
 void DrawLabels(const View& v, const std::vector<Spot>& spots)
 {
     const u16 font = static_cast<u16>(gStyleTextFont);
-    const f32 scale = v.mUi / 1.5f * fminf(fmaxf(v.mPixelsPerBlock / 8.0f, 0.6f), 1.0f);
+    const f32 scale = fmaxf(v.mUi / 1.5f * fminf(fmaxf(v.mPixelsPerBlock / 8.0f, 0.6f), 1.0f), 1.0f);
     const f32 height = GetLineSpacingFromFontType(font) * scale;
     struct Box
     {
@@ -261,7 +262,7 @@ void DrawLabels(const View& v, const std::vector<Spot>& spots)
     for (const District& d : sDistricts)
     {
         f32 x, y, out;
-        if (sqrtf(d.mArea) * v.mPixelsPerBlock < 30.0f * v.mUi / 1.5f || !ToScreen(v, d.mX, d.mY, 0.0f, 1.0f, &x, &y, &out))
+        if (sqrtf(d.mArea) * v.mPixelsPerBlock < 30.0f * fmaxf(v.mUi / 1.5f, 1.0f) || !ToScreen(v, d.mX, d.mY, 0.0f, 1.0f, &x, &y, &out))
         {
             continue;
         }
