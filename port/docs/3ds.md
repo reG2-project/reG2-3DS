@@ -195,10 +195,10 @@ gives it the whole row while no brief shows, the scanner's frame stretched along
 and gives the row to the brief. MINIMAP and MINIMAP ONLY are not in the 3DS's settings: the minimap is the layout's,
 and the game's arrows stay on the top screen.
 
-While the pause menu is open, the bottom screen shows main's MAP page alone, laid out for 320x240 as for any screen
-(map, the zoom and back-to-you buttons, the stylus's hints), and the menu on the top screen has no MAP entry. As on
-any small screen, its texts stay at their font's size (the key, too wide for the column there, is left out, and a
-hint goes on two lines), and it opens at 2 pixels a block round the player rather than with the whole city.
+While the pause menu is open, the bottom screen shows main's MAP page alone, laid out for 320x240 as for any screen,
+and the menu on the top screen has no MAP entry. As on any screen too small for the page's column at its font's size,
+the city takes the whole page with the zoom and back-to-you buttons over its bottom right corner (no title, key or
+hints), and it opens at 2 pixels a block round the player rather than with the whole city.
 The stylus is its pointer (`IRenderer::HudScreenPointer`, `hidTouchRead`): a drag moves the map, a tap on it sets or
 clears the waypoint, a tap on a button zooms or comes back to the player, as the mouse on the PC; the circle pad and
 buttons stay the menu's. SDL's 3DS driver makes mouse events of touches only for a window full screen on the bottom
