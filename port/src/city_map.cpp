@@ -40,6 +40,8 @@ f32 sCityRect[4];
 f32 sCityAcross;
 bool sCityFit;
 const f32 kCityMinAcross = 20.0f;
+// Opened no further out than this, so that it opens readable on a small screen.
+const f32 kCityOpenPixelsPerBlock = 2.0f;
 const f32 kCityZoomStep = 1.25f;
 f32 sCityMaxAcross = kMapBlocks * 1.05f;
 // The mouse: dragging the map since its button went down, and how far it moved (a click if little).
@@ -503,6 +505,13 @@ bool DrawCityBase(f32 left, f32 top, f32 right, f32 bottom, f32 ui, const f32* p
         sCityX = (land[0] + land[2]) / 2;
         sCityY = (land[1] + land[3]) / 2;
         sCityAcross = fminf(fmaxf(fmaxf(land[3] - land[1], (land[2] - land[0]) * height / width) * 1.06f, kCityMinAcross), sCityMaxAcross);
+        // A screen too small to show the whole land readably opens round the player.
+        if (height / sCityAcross < kCityOpenPixelsPerBlock)
+        {
+            sCityAcross = height / kCityOpenPixelsPerBlock;
+            sCityX = ToF(spCitySprite->mXy.x);
+            sCityY = ToF(spCitySprite->mXy.y);
+        }
     }
     const bool back = HandleInput(left, top, right, bottom, ui);
 
