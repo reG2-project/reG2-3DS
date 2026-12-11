@@ -218,6 +218,15 @@ BloodPool sPools[kMaxPools];
 s32 sNextPool;
 Mark sMarks[kMaxMarks];
 s32 sNextMark;
+// The layers that marks, prints or stains were ever laid on, a bit each.
+u32 sLayersUsed;
+
+// The map's layer whose sprites a point at z is drawn with (a sprite at z is in the pass of z's whole part).
+s32 Layer(f32 z)
+{
+    return static_cast<s32>(z) < 7 ? static_cast<s32>(z) : 7;
+}
+
 Tyres sTyres[kMaxTyres];
 
 // The car's wheels on the ground, as CarPhysics::UpdateWheelSkidEffects lays its skids: rear left, rear right, front
@@ -363,6 +372,7 @@ void LayTracks(const Car* pCar, const Sprite* pSprite)
             m.mX = x + dx / len * kMark * 0.5f;
             m.mY = y + dy / len * kMark * 0.5f;
             m.mZ = z;
+            sLayersUsed |= 1u << Layer(z);
             m.mAngle = atan2f(dy, dx);
             m.mFrame = 1 + static_cast<s32>((kTrack - pT->mLeft[w]) * 3 / kTrack);
             m.mBorn = now;
@@ -685,6 +695,7 @@ void Feet(Sprite* pSprite)
         pr.mX = x + side * fx;
         pr.mY = y + side * fy;
         pr.mZ = pSprite->mZpos.ToFloat();
+        sLayersUsed |= 1u << Layer(pr.mZ);
         pr.mAngle = atan2f(ahead.y.ToFloat(), ahead.x.ToFloat());
         pr.mSide = side;
         pr.mStep = kPrintSteps - pW->mLeft;
@@ -724,6 +735,7 @@ void Spatter(const Sprite* pDrop, s32 id, Fix16 slowX, Fix16 slowY)
     st.mX = x;
     st.mY = y;
     st.mZ = z;
+    sLayersUsed |= 1u << Layer(z);
     // Its slowing down is against its way.
     st.mAngle = atan2f(-slowY.ToFloat(), -slowX.ToFloat());
     st.mId = static_cast<u32>(id);
@@ -741,7 +753,8 @@ void DrawGround()
 {
     const s32 layer = sGroundLayer;
     sGroundLayer = -1;
-    if (layer < 0 || !PortSettings::BloodEffects() || !bDo_blood || !gObjectDefinitions || !gViewCamera)
+    if (layer < 0 || !PortSettings::BloodEffects() || !bDo_blood || !gObjectDefinitions || !gViewCamera ||
+        !(sLayersUsed & 1u << layer))
     {
         return;
     }
@@ -751,11 +764,15 @@ void DrawGround()
     for (s32 n = 0; n < 3 * kMaxMarks; n++)
     {
         const Mark& m = sMarks[n % kMaxMarks];
+        // Drawn with the sprites of its height.
+        if (m.mBorn <= 0.0 || Layer(m.mZ) != layer)
+        {
+            continue;
+        }
         const f64 age = now - m.mBorn;
         const s32 dry = age < kMarkSeconds ? 0 : static_cast<s32>((age - kMarkSeconds) / kDrySeconds) + 1;
         const s32 frame = m.mFrame + dry;
-        // Drawn with the sprites of its height (a sprite at z is in the pass of z's whole part).
-        if (m.mBorn <= 0.0 || frame != 1 + n / kMaxMarks || age < 0.0 || (static_cast<s32>(m.mZ) < 7 ? static_cast<s32>(m.mZ) : 7) != layer)
+        if (frame != 1 + n / kMaxMarks || age < 0.0)
         {
             continue;
         }
@@ -803,11 +820,15 @@ void DrawGround()
     for (s32 n = 0; n < kMaxPrints; n++)
     {
         const Print& pr = sPrints[n];
+        if (pr.mBorn <= 0.0 || Layer(pr.mZ) != layer)
+        {
+            continue;
+        }
         const f64 age = now - pr.mBorn;
         const s32 dry = age < kMarkSeconds ? 0 : static_cast<s32>((age - kMarkSeconds) / kDrySeconds) + 1;
         // Out of 16, the texels kept: from 12 down to 4 along the steps, 4 fewer each time it dries.
         const s32 keep = 12 - 8 * pr.mStep / (kPrintSteps - 1) - 4 * dry;
-        if (pr.mBorn <= 0.0 || age < 0.0 || keep <= 0 || (static_cast<s32>(pr.mZ) < 7 ? static_cast<s32>(pr.mZ) : 7) != layer)
+        if (age < 0.0 || keep <= 0)
         {
             continue;
         }
@@ -847,11 +868,15 @@ void DrawGround()
     for (s32 n = 0; n < kMaxStains; n++)
     {
         const Stain& st = sStains[n];
+        if (st.mBorn <= 0.0 || Layer(st.mZ) != layer)
+        {
+            continue;
+        }
         const f64 age = now - st.mBorn;
         const s32 dry = age < kMarkSeconds ? 0 : static_cast<s32>((age - kMarkSeconds) / kDrySeconds) + 1;
         // Out of 16, the texels kept.
         const s32 keep = 8 - 2 * dry;
-        if (st.mBorn <= 0.0 || age < 0.0 || keep <= 0 || (static_cast<s32>(st.mZ) < 7 ? static_cast<s32>(st.mZ) : 7) != layer)
+        if (age < 0.0 || keep <= 0)
         {
             continue;
         }
