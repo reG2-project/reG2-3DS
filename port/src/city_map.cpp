@@ -228,8 +228,8 @@ bool HandleInput(f32 left, f32 top, f32 right, f32 bottom, f32 ui)
 }
 
 // The districts' names in the HUD's text font (the zone name font is hollow, made for a banner), largest first,
-// each at its area's middle clear of other names and the markers, else just above or below; smaller zoomed out, but
-// never under the font's own size.
+// each at its area's middle clear of other names, the markers and the buttons, else just above or below; smaller
+// zoomed out, but never under the font's own size.
 void DrawLabels(const View& v, const std::vector<Spot>& spots)
 {
     const u16 font = static_cast<u16>(gStyleTextFont);
@@ -241,7 +241,9 @@ void DrawLabels(const View& v, const std::vector<Spot>& spots)
     };
     std::vector<Box> placed;
     const auto clear = [&](const Box& b) {
-        if (b.mL < v.mHole[0] || b.mR > v.mHole[2] || b.mT < v.mHole[1] || b.mB > v.mHole[3])
+        const f32* k = sCityButtons;
+        if (b.mL < v.mHole[0] || b.mR > v.mHole[2] || b.mT < v.mHole[1] || b.mB > v.mHole[3] ||
+            (b.mL < k[2] && k[0] < b.mR && b.mT < k[3] && k[1] < b.mB))
         {
             return false;
         }
@@ -551,6 +553,8 @@ void DrawCityMarkers()
     }
     const View& v = sCityView;
     const f32 ui = v.mUi;
+    // Under the markers where they are over the map, so that none is hidden.
+    DrawButtons(ui);
     port_ClipMinimap(v.mHole);
     const f32 z = ToF(spCitySprite->mZpos);
     std::vector<Spot> spots;
@@ -572,7 +576,6 @@ void DrawCityMarkers()
         DrawPlayer(big, spCitySprite, px, py);
     }
     port_ClipMinimap(NULL);
-    DrawButtons(ui);
 #endif
 }
 
