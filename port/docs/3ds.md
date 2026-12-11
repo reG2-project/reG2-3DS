@@ -196,7 +196,9 @@ and gives the row to the brief. MINIMAP and MINIMAP ONLY are not in the 3DS's se
 and the game's arrows stay on the top screen.
 
 While the pause menu is open, the bottom screen shows main's MAP page alone, laid out for 320x240 as for any screen
-(map, key, the zoom and back-to-you buttons, the stylus's hints), and the menu on the top screen has no MAP entry.
+(map, the zoom and back-to-you buttons, the stylus's hints), and the menu on the top screen has no MAP entry. As on
+any small screen, its texts stay at their font's size (the key, too wide for the column there, is left out, and a
+hint goes on two lines), and it opens at 2 pixels a block round the player rather than with the whole city.
 The stylus is its pointer (`IRenderer::HudScreenPointer`, `hidTouchRead`): a drag moves the map, a tap on it sets or
 clears the waypoint, a tap on a button zooms or comes back to the player, as the mouse on the PC; the circle pad and
 buttons stay the menu's. SDL's 3DS driver makes mouse events of touches only for a window full screen on the bottom
@@ -204,11 +206,15 @@ screen, which the game has none of, so touches reach the MAP and nothing else.
 
 The level's map picture has 2x2 texels per block on the 3DS (`kTexelsPerBlock`, 512x512, 1 MB of heap; the renderer
 stores the opaque picture as RGB565 with its mip levels, about 680 KB of linear memory), built while the level loads
-(about 350 ms in Azahar's Old 3DS mode, the art's PNGs 66 ms once), its texture uploaded then too (about 70 ms). The MAP's
+(about 350 ms in Azahar's Old 3DS mode, the art's PNGs 66 ms once), then the minimap's drawn map from it (about
+0.9 s), whose texture is uploaded then too (about 70 ms). The minimap and the MAP sample their pictures' mip levels where
+they show them smaller (the game's HUD keeps the first level). The MAP's
 own picture, territories tinted, is built as the pause menu first opens in a level (about 90 ms) and kept while the
-territories stay the same. In game the heap holds about 1.8 MB more than with the 3DS's former minimap, 2.9 MB once
+territories stay the same. In game the heap holds about 2.9 MB more than with the 3DS's former minimap, 4 MB once
 the MAP opened. The logic step updates the places explored, the pins (every 60 steps, the script's churches and
-garages read once per script) and the waypoint's arrow: 0.007 ms a step on average.
+garages read once per script), the waypoint's arrow and the old monitor's effects: 0.009 ms a step on average. Drawing
+the minimap takes about 1.1 ms of CPU in a frame whose bottom screen is due (its lens mesh is most of it), up to 2.3 ms
+while the band rolls; its flicker changes every 50 ms, so in game it is redrawn at the 100 ms cap below.
 
 The bottom screen is drawn only when what it shows changed, in every other frame at most (15 per second at
 30): a signature of the HUD's batches (vertices, textures and their uploads, states), its panels and the
