@@ -38,9 +38,27 @@ f32 sPulseTime;       // seconds into the pulse's period
 f32 sRollTime = 6.0f; // seconds into the rolling band's period, apart from the pulse
 f32 sFlicker;         // how much darker the screen is this moment
 
+// Compares, as Rgba's: fminf and fmaxf are calls on some C libraries, and the pictures built here take millions.
+f32 Max(f32 a, f32 b)
+{
+    return a > b ? a : b;
+}
+
+f32 Min(f32 a, f32 b)
+{
+    return a < b ? a : b;
+}
+
 f32 Clamp01(f32 v)
 {
-    return fminf(fmaxf(v, 0.0f), 1.0f);
+    return v <= 0.0f ? 0.0f : v >= 1.0f ? 1.0f : v;
+}
+
+// v to the 28th, the highlights' sharpness: powf is slow on some C libraries.
+f32 Pow28(f32 v)
+{
+    const f32 v2 = v * v, v4 = v2 * v2, v8 = v4 * v4;
+    return v8 * v8 * v8 * v4;
 }
 
 f32 Smooth(f32 a, f32 b, f32 v)
@@ -388,7 +406,7 @@ void BuildScreen()
     // Light from the top left, a little raised; the flat ground lit at 1.
     const f32 lx = -0.55f, ly = -0.55f, lz = 0.63f;
     const f32 hx = lx, hy = ly, hz = lz + 1.0f, hl = sqrtf(hx * hx + hy * hy + hz * hz);
-    const f32 flatSpec = powf(hz / hl, 28.0f);
+    const f32 flatSpec = Pow28(hz / hl);
     for (s32 y = 0; y < n; y++)
     {
         for (s32 x = 0; x < n; x++)
@@ -401,25 +419,25 @@ void BuildScreen()
             };
             const f32 nx = (b(-1, 0) - b(1, 0)) * 1.3f, ny = (b(0, -1) - b(0, 1)) * 1.3f;
             const f32 nl = sqrtf(nx * nx + ny * ny + 1.0f);
-            const f32 diffuse = fmaxf((nx * lx + ny * ly + lz) / nl, 0.0f) / lz;
-            const f32 spec = 0.5f * fmaxf(powf(fmaxf((nx * hx + ny * hy + hz) / (nl * hl), 0.0f), 28.0f) - flatSpec, 0.0f);
+            const f32 diffuse = Max((nx * lx + ny * ly + lz) / nl, 0.0f) / lz;
+            const f32 spec = 0.5f * Max(Pow28(Max((nx * hx + ny * hy + hz) / (nl * hl), 0.0f)) - flatSpec, 0.0f);
             // What stands higher to the top left shades this texel, the further the more it must rise.
             f32 shadow = 0.0f;
-            for (s32 k = 1; k <= 14 && x >= k && y >= k; k++)
+            for (s32 k = 1; k <= 14 && x >= k && y >= k && shadow < 1.0f; k++)
             {
-                shadow = fmaxf(shadow, Clamp01((h[i - static_cast<size_t>(k) * (n + 1)] - h[i] - k * 0.3f) * 1.5f));
+                shadow = Max(shadow, Clamp01((h[i - static_cast<size_t>(k) * (n + 1)] - h[i] - k * 0.3f) * 1.5f));
             }
             const f32 occlusion = Clamp01((wide[i] - h[i]) * 0.22f);
             const f32 edge = x > 0 && x < n - 1 && y > 0 && y < n - 1
-                                 ? Clamp01(fmaxf(fmaxf(h[i] - h[i - 1], h[i] - h[i + 1]), fmaxf(h[i] - h[i - n], h[i] - h[i + n])))
+                                 ? Clamp01(Max(Max(h[i] - h[i - 1], h[i] - h[i + 1]), Max(h[i] - h[i - n], h[i] - h[i + n])))
                                  : 0.0f;
-            const f32 rise = h[i] > 3.0f ? fminf(h[i] - 3.0f, 5.0f) : 0.0f;
+            const f32 rise = h[i] > 3.0f ? Min(h[i] - 3.0f, 5.0f) : 0.0f;
             const f32 light = (0.6f + 0.4f * diffuse) * (1.0f - 0.38f * shadow) * (1.0f - occlusion) * (1.0f + 0.04f * rise) * (1.0f - 0.35f * edge);
             const f32* c = &flat[((y / kTexelsPerBlock) * kMapBlocks + x / kTexelsPerBlock) * 3];
             const f32 rgb[3] = {c[0] * light + spec * 0.55f, c[1] * light + spec * 0.5f, c[2] * light + spec * 0.4f};
             const f32 grey = 0.3f * rgb[0] + 0.55f * rgb[1] + 0.15f * rgb[2];
             const auto fade = [&](f32 v) {
-                const f32 m = fminf(grey + 0.9f * (v - grey), 1.0f);
+                const f32 m = Min(grey + 0.9f * (v - grey), 1.0f);
                 return 0.035f + 0.965f * m / (1.0f + 0.2f * m);
             };
             out.mPixels[i] = Rgba(fade(rgb[0]), fade(rgb[1]), fade(rgb[2]), 1.0f);
@@ -455,7 +473,7 @@ void BuildGlass(Slot frame, f32 inset, f32 rim)
             if (nx >= 0 && ny >= 0 && nx < w && ny < h)
             {
                 f32& d = dist[static_cast<size_t>(y) * w + x];
-                d = fminf(d, dist[static_cast<size_t>(ny) * w + nx] + cost);
+                d = Min(d, dist[static_cast<size_t>(ny) * w + nx] + cost);
             }
         };
         for (s32 y = 0; y < h; y++)
@@ -614,49 +632,44 @@ void DrawLensMap(const View& v, Slot slot)
         p[2] = (v.mPlayerX + sx * f / ppb) / kMapBlocks;
         p[3] = (v.mPlayerY + sy * f / ppb) / kMapBlocks;
     };
-    std::vector<f32> xyuv;
-    if (v.mRound)
+    // Each corner of the mesh shown through the lens once, then each cell's two triangles from its corners.
+    const s32 kRings = 10, kSides = 48, kCells = 16;
+    const s32 across = v.mRound ? kSides : kCells, down = v.mRound ? kRings : kCells;
+    std::vector<f32> corners(static_cast<size_t>(across + 1) * (down + 1) * 4);
+    // Rings round the middle, the last a little past the hole to slide under the frame.
+    const f32 outer = half + 0.5f * v.mUi, reach = half + v.mBleed;
+    for (s32 j = 0; j <= down; j++)
     {
-        // Rings round the middle, the last a little past the hole to slide under the frame.
-        const s32 kRings = 10, kSides = 48;
-        const f32 outer = half + 0.5f * v.mUi;
-        for (s32 r = 0; r < kRings; r++)
+        for (s32 i = 0; i <= across; i++)
         {
-            const f32 r0 = outer * r / kRings, r1 = outer * (r + 1) / kRings;
-            for (s32 i = 0; i < kSides; i++)
+            f32* p = &corners[(static_cast<size_t>(j) * (across + 1) + i) * 4];
+            if (v.mRound)
             {
-                const f32 a0 = 2 * kPi * i / kSides, a1 = 2 * kPi * (i + 1) / kSides;
-                const f32 q[4][2] = {{r0 * cosf(a0), r0 * sinf(a0)}, {r1 * cosf(a0), r1 * sinf(a0)}, {r1 * cosf(a1), r1 * sinf(a1)}, {r0 * cosf(a1), r0 * sinf(a1)}};
-                for (s32 c : {0, 1, 2, 0, 2, 3})
-                {
-                    f32 p[4];
-                    vertex(q[c][0], q[c][1], p);
-                    xyuv.insert(xyuv.end(), p, p + 4);
-                }
+                const f32 r = outer * j / kRings, a = 2 * kPi * i / kSides;
+                vertex(r * cosf(a), r * sinf(a), p);
+            }
+            else
+            {
+                vertex(-reach + 2 * reach * i / kCells, -reach + 2 * reach * j / kCells, p);
             }
         }
     }
-    else
+    const s32 count = across * down * 6;
+    std::vector<f32> xyuv(static_cast<size_t>(count) * 4);
+    f32* pOut = xyuv.data();
+    for (s32 j = 0; j < down; j++)
     {
-        const s32 kCells = 16;
-        const f32 reach = half + v.mBleed;
-        for (s32 j = 0; j < kCells; j++)
+        for (s32 i = 0; i < across; i++)
         {
-            for (s32 i = 0; i < kCells; i++)
+            // A ring's cell goes out then round, a square cell across then down.
+            const s32 q[4][2] = {{i, j}, {v.mRound ? i : i + 1, v.mRound ? j + 1 : j}, {i + 1, j + 1}, {v.mRound ? i + 1 : i, v.mRound ? j : j + 1}};
+            for (s32 c : {0, 1, 2, 0, 2, 3})
             {
-                const f32 x0 = -reach + 2 * reach * i / kCells, x1 = -reach + 2 * reach * (i + 1) / kCells;
-                const f32 y0 = -reach + 2 * reach * j / kCells, y1 = -reach + 2 * reach * (j + 1) / kCells;
-                const f32 q[4][2] = {{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}};
-                for (s32 c : {0, 1, 2, 0, 2, 3})
-                {
-                    f32 p[4];
-                    vertex(q[c][0], q[c][1], p);
-                    xyuv.insert(xyuv.end(), p, p + 4);
-                }
+                memcpy(pOut, &corners[(static_cast<size_t>(q[c][1]) * (across + 1) + q[c][0]) * 4], 4 * sizeof(f32));
+                pOut += 4;
             }
         }
     }
-    const s32 count = static_cast<s32>(xyuv.size() / 4);
     std::vector<u32> colours(count, white);
     if (!v.mRound)
     {
@@ -677,20 +690,29 @@ void DrawPulse(const View& v)
     const f32 r = reach * t, w = fmaxf(2.5f * v.mUi, r * 0.18f);
     const f32 fade = (1.0f - t) * (1.0f - t) * v.mAlpha;
     const s32 kSides = 64;
-    port_AddMinimap(true);
+    static f32 sSin[kSides + 1], sCos[kSides + 1];
+    if (!sCos[0])
+    {
+        for (s32 i = 0; i <= kSides; i++)
+        {
+            sSin[i] = sinf(2 * kPi * i / kSides), sCos[i] = cosf(2 * kPi * i / kSides);
+        }
+    }
+    const f32 rr[3] = {fmaxf(r - w * 4.0f, 0.0f), fmaxf(r - w, 0.0f), r};
+    const f32 glow[3] = {0.0f, 0.06f * fade, 0.3f * fade};
+    const s32 order[6] = {0, 1, 2, 0, 2, 3};
+    // In one draw: each side's two quads, the faint inside and the ring.
+    static f32 sXyuv[kSides * 2 * 6 * 4];
+    static u32 sColours[kSides * 2 * 6];
     for (s32 i = 0; i < kSides; i++)
     {
-        const f32 a0 = 2 * kPi * i / kSides, a1 = 2 * kPi * (i + 1) / kSides;
-        const f32 rr[3] = {fmaxf(r - w * 4.0f, 0.0f), fmaxf(r - w, 0.0f), r};
-        const f32 glow[3] = {0.0f, 0.06f * fade, 0.3f * fade};
         for (s32 k = 0; k < 2; k++)
         {
-            const f32 q[4][2] = {{rr[k] * sinf(a0), -rr[k] * cosf(a0)}, {rr[k + 1] * sinf(a0), -rr[k + 1] * cosf(a0)},
-                                 {rr[k + 1] * sinf(a1), -rr[k + 1] * cosf(a1)}, {rr[k] * sinf(a1), -rr[k] * cosf(a1)}};
+            const f32 q[4][2] = {{rr[k] * sSin[i], -rr[k] * sCos[i]}, {rr[k + 1] * sSin[i], -rr[k + 1] * sCos[i]},
+                                 {rr[k + 1] * sSin[i + 1], -rr[k + 1] * sCos[i + 1]}, {rr[k] * sSin[i + 1], -rr[k] * sCos[i + 1]}};
             const f32 g[4] = {glow[k], glow[k + 1], glow[k + 1], glow[k]};
-            f32 xyuv[24];
-            u32 colours[6];
-            const s32 order[6] = {0, 1, 2, 0, 2, 3};
+            f32* xyuv = &sXyuv[(i * 2 + k) * 24];
+            u32* colours = &sColours[(i * 2 + k) * 6];
             for (s32 n = 0; n < 6; n++)
             {
                 xyuv[n * 4] = v.mCentreX + q[order[n]][0];
@@ -699,20 +721,27 @@ void DrawPulse(const View& v)
                 const f32 c = g[order[n]];
                 colours[n] = Rgba(0.8f * c, 0.9f * c, c, 1);
             }
-            port_DrawMinimap(-1, 0, 0, NULL, 0, xyuv, colours, 6);
         }
     }
+    port_AddMinimap(true);
+    port_DrawMinimap(-1, 0, 0, NULL, 0, sXyuv, sColours, kSides * 2 * 6);
     port_AddMinimap(false);
 }
 
-// Dark lines across the screen, every other screen pixel or so.
+// Dark lines across the screen, every other screen pixel or so, in one draw.
 void DrawScanlines(const View& v, f32 strength)
 {
     const f32 step = fmaxf(2.0f, floorf(v.mUi * 1.5f + 0.5f));
+    std::vector<f32> xyuv;
     for (f32 y = floorf(v.mHole[1]); y < v.mHole[3]; y += step)
     {
-        DrawRect(v.mHole[0], y, v.mHole[2], y + step * 0.5f, Rgba(0, 0.02f, 0, strength * v.mAlpha));
+        const f32 l = v.mHole[0], r = v.mHole[2], b = y + step * 0.5f;
+        const f32 quad[24] = {l, y, 0, 0, r, y, 0, 0, r, b, 0, 0, l, y, 0, 0, r, b, 0, 0, l, b, 0, 0};
+        xyuv.insert(xyuv.end(), quad, quad + 24);
     }
+    const s32 count = static_cast<s32>(xyuv.size() / 4);
+    const std::vector<u32> colours(count, Rgba(0, 0.02f, 0, strength * v.mAlpha));
+    port_DrawMinimap(-1, 0, 0, NULL, 0, xyuv.data(), colours.data(), count);
 }
 } // namespace
 
