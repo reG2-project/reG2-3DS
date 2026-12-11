@@ -757,8 +757,28 @@ static void DrawPosition(f32 scale, f32 briefRight, f32 briefTop)
 
 #if defined(PAUSE_MAP)
 // The MAP page: the city on the left, and a column on the right with the title, the key, the buttons (for touch) and the
-// controls, so that nothing covers the map.
+// controls, so that nothing covers the map. A screen too small for that column at its font's size gives the whole page
+// to the city, with the buttons over its corner.
 static bool sOnMap;
+
+// The MAP's buttons no smaller than a fingertip or a stylus can hit on a small screen.
+static const f32 kMinButtonHeight = 20.0f;
+
+// The city over the whole page, its buttons over the bottom right corner, at their art's shape (30 by 22).
+static void DrawMapAlone(f32 scale, const f32* pPage)
+{
+    const f32 margin = PortSettings::SafeArea(), width = pPage[2] - pPage[0], height = pPage[3] - pPage[1];
+    const f32 ui = scale * 1.5f, inset = 6 * fmaxf(scale, 1.0f);
+    const f32 buttonHeight = fmaxf(22 * fmaxf(scale, 1.0f), kMinButtonHeight), buttonWidth = buttonHeight * 30 / 22 + 2 * ui;
+    const f32 right = pPage[0] + width * (1 - margin) - inset, bottom = pPage[1] + height * (1 - margin) - inset;
+    const f32 buttons[4] = {right - 3 * buttonWidth, bottom - buttonHeight, right, bottom};
+    if (PortMinimap::DrawCityBase(pPage[0], pPage[1], pPage[2], pPage[3], ui, buttons) && !PortHudScreen::LayoutPixels())
+    {
+        LeaveMap();
+        return;
+    }
+    PortMinimap::DrawCityMarkers();
+}
 
 static void DrawMapPage(f32 scale, const f32* pPage)
 {
@@ -787,84 +807,36 @@ static void DrawMapPage(f32 scale, const f32* pPage)
         numHints++;
     }
     // The column as wide as its texts, smaller where they would take more than about a quarter of the screen, but never
-    // under their font's own size: past that the key shows only where it fits, and a hint too wide goes on two lines,
-    // broken after its dash.
+    // under their font's own size.
     const f32 mapScale = scale;
     scale = fmaxf(scale, 1.0f);
     const f32 maxInner = width * (1 - 2 * margin) * 0.26f;
-    wchar_t halves[kNumHints][2][64];
-    const wchar_t* lines[2 * kNumHints];
     UseFrontendStyle(false);
-    const auto textWidth = [&](const wchar_t* pText, bool small) { return PortMenu::ScreenText(pText, 0, 0, scale, small, false); };
-    f32 keyWidth = 0, rest = textWidth(L"MAP", false), whole = rest;
+    f32 inner = PortMenu::ScreenText(L"MAP", 0, 0, scale, false, false);
     for (s32 i = 0; PortMinimap::LegendName(i); i++)
     {
-        keyWidth = fmaxf(keyWidth, 27 * scale + textWidth(PortMinimap::LegendName(i), true));
+        inner = fmaxf(inner, 27 * scale + PortMenu::ScreenText(PortMinimap::LegendName(i), 0, 0, scale, true, false));
     }
     for (s32 i = 0; i < numHints; i++)
     {
-        const wchar_t* pHint = PortSettings::Translate(kHints[hints][i]);
-        const wchar_t* pDash = pHint;
-        while (*pDash && (pDash[0] != L' ' || pDash[1] != L'-' || pDash[2] != L' '))
-        {
-            pDash++;
-        }
-        pDash = *pDash ? pDash : NULL;
-        const size_t first = pDash ? static_cast<size_t>(pDash - pHint) + 2 : 0;
-        if (pDash && first < 64 && wcslen(pDash + 3) < 64)
-        {
-            wcsncpy(halves[i][0], pHint, first);
-            halves[i][0][first] = 0;
-            wcscpy(halves[i][1], pDash + 3);
-            rest = fmaxf(rest, fmaxf(textWidth(halves[i][0], true), textWidth(halves[i][1], true)));
-        }
-        else
-        {
-            halves[i][0][0] = 0;
-            rest = fmaxf(rest, textWidth(pHint, true));
-        }
-        whole = fmaxf(whole, textWidth(pHint, true));
-    }
-    f32 inner = fmaxf(keyWidth, whole);
-    bool showKey = true;
-    if (inner > maxInner)
-    {
-        const f32 k = maxInner / inner;
-        if (scale * k >= 1.0f)
-        {
-            scale *= k;
-            inner = maxInner;
-        }
-        else
-        {
-            const f32 small = 1.0f / scale;
-            scale = 1.0f;
-            inner = fmaxf(maxInner, rest * small);
-            showKey = keyWidth * small <= inner;
-        }
-    }
-    s32 numLines = 0;
-    for (s32 i = 0; i < numHints; i++)
-    {
-        const wchar_t* pHint = PortSettings::Translate(kHints[hints][i]);
-        if (halves[i][0][0] && textWidth(pHint, true) > inner)
-        {
-            lines[numLines++] = halves[i][0];
-            lines[numLines++] = halves[i][1];
-        }
-        else
-        {
-            lines[numLines++] = pHint;
-        }
+        inner = fmaxf(inner, PortMenu::ScreenText(kHints[hints][i], 0, 0, scale, true, false));
     }
     UseGameStyle();
-    // The buttons no smaller than a fingertip or a stylus can hit on a small screen.
-    const f32 kMinButtonHeight = 20.0f;
+    if (inner > maxInner)
+    {
+        if (scale * maxInner / inner < 1.0f)
+        {
+            DrawMapAlone(mapScale, pPage);
+            return;
+        }
+        scale *= maxInner / inner;
+        inner = maxInner;
+    }
     const f32 pad = 6 * scale, iconColumn = 27 * scale, lineHeight = 14 * scale, buttonHeight = fmaxf(22 * scale, kMinButtonHeight);
     const f32 keyRight = pageLeft + width * (1 - margin) - 8 * scale, keyLeft = keyRight - inner;
     const f32 columnLeft = keyLeft - pad - 4 * scale;
     const f32 columnTop = pageTop + height * margin + 8 * scale, columnBottom = pageTop + height * (1 - margin) - 8 * scale;
-    const f32 hintsTop = columnBottom - numLines * lineHeight;
+    const f32 hintsTop = columnBottom - numHints * lineHeight;
     const f32 buttons[4] = {keyLeft, hintsTop - pad - buttonHeight, keyRight, hintsTop - pad};
     const f32 keyTop = columnTop + 24 * scale;
 
@@ -879,7 +851,7 @@ static void DrawMapPage(f32 scale, const f32* pPage)
 
     // The key, its rows closer together where they would reach the buttons.
     s32 rows = 0;
-    while (showKey && PortMinimap::LegendName(rows))
+    while (PortMinimap::LegendName(rows))
     {
         rows++;
     }
@@ -895,9 +867,9 @@ static void DrawMapPage(f32 scale, const f32* pPage)
     {
         PortMenu::ScreenText(PortMinimap::LegendName(i), keyLeft + iconColumn, keyTop + i * row + row / 2 - 5 * scale, scale, true);
     }
-    for (s32 i = 0; i < numLines; i++)
+    for (s32 i = 0; i < numHints; i++)
     {
-        PortMenu::ScreenText(lines[i], keyLeft, hintsTop + i * lineHeight, scale, true);
+        PortMenu::ScreenText(kHints[hints][i], keyLeft, hintsTop + i * lineHeight, scale, true);
     }
     UseGameStyle();
 }
