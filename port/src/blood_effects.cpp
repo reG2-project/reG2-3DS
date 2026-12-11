@@ -465,7 +465,7 @@ bool RedTexel(s32 k, STexture** ppTexture, f32* pU, f32* pV)
 // The camera's projection, as the game projects a sprite's corner.
 struct View
 {
-    f32 mScale, mX, mY, mZ, mCentreX, mCentreY;
+    f32 mScale, mX, mY, mZ, mCentreX, mCentreY, mW, mH;
 };
 
 f32 Rhw(const View& v, f32 z)
@@ -485,6 +485,14 @@ void GroundVert(const View& v, f32 rhw, f32 wx, f32 wy, f32 z, Vert* out)
     out[4].x = wx;
     out[4].y = wy;
     out[4].z = z;
+}
+
+// Off the screen by more than a block, for a mark, print or stain whose quads are all within a block of (x, y).
+bool OffScreen(const View& v, f32 rhw, f32 x, f32 y)
+{
+    const f32 sx = v.mScale * (x - v.mX) * rhw + v.mCentreX, sy = v.mScale * (y - v.mY) * rhw + v.mCentreY;
+    const f32 block = fabsf(v.mScale * rhw);
+    return sx < -block || sx > v.mW + block || sy < -block || sy > v.mH + block;
 }
 } // namespace
 
@@ -775,7 +783,9 @@ void DrawGround()
                        pCam->mCurPos.mY.ToFloat(),
                        pCam->mCurPos.mZ.ToFloat(),
                        static_cast<f32>(pCam->mScreenPxCenterX),
-                       static_cast<f32>(pCam->mScreenPxCenterY)};
+                       static_cast<f32>(pCam->mScreenPxCenterY),
+                       static_cast<f32>(pCam->mScreenPxWidth),
+                       static_cast<f32>(pCam->mScreenPxHeight)};
     const ObjectDefinition* pDef = gObjectDefinitions->GetObjectDefinition(kRedSkid);
     const sprite_index* pIndex = NULL;
     STexture* pTexture = NULL;
@@ -798,6 +808,10 @@ void DrawGround()
         }
         const f32 z = (static_cast<s32>(m.mZ * 64.0f + 0.5f)) / 64.0f;
         const f32 rhw = Rhw(view, z);
+        if (OffScreen(view, rhw, m.mX, m.mY))
+        {
+            continue;
+        }
         if (frame != cached)
         {
             const s16 sprite = static_cast<s16>(pDef->mBaseSpriteIdx + frame);
@@ -855,9 +869,13 @@ void DrawGround()
         {
             continue;
         }
-        const f32 ax = cosf(pr.mAngle), ay = sinf(pr.mAngle);
         const f32 z = (static_cast<s32>(pr.mZ * 64.0f + 0.5f)) / 64.0f;
         const f32 rhw = Rhw(view, z);
+        if (OffScreen(view, rhw, pr.mX, pr.mY))
+        {
+            continue;
+        }
+        const f32 ax = cosf(pr.mAngle), ay = sinf(pr.mAngle);
         for (s32 ty = 0; ty < kFootL; ty++)
         {
             for (s32 tx = 0; tx < kFootW; tx++)
@@ -904,9 +922,13 @@ void DrawGround()
         {
             continue;
         }
-        const f32 ax = cosf(st.mAngle), ay = sinf(st.mAngle);
         const f32 z = (static_cast<s32>(st.mZ * 64.0f + 0.5f)) / 64.0f;
         const f32 rhw = Rhw(view, z);
+        if (OffScreen(view, rhw, st.mX, st.mY))
+        {
+            continue;
+        }
+        const f32 ax = cosf(st.mAngle), ay = sinf(st.mAngle);
         // Its piece of the pool, around the middle.
         const u32 hp = Hash(st.mId, 0xB100D);
         const s32 px = pPool->mWidth / 2 - pDrop->mWidth / 2 + static_cast<s32>(hp % 7) - 3;
