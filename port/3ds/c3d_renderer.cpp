@@ -1559,7 +1559,9 @@ void C3DRenderer::Impl::Append(const RVertex* pVerts, s32 count, RTexture* pTex,
         state |= RS_FILTER_LINEAR;
     }
     state &= ~C3DRenderer::kStateNearest;
-    if (pRule)
+    // The game's HUD at half size samples the first level, whose bilinear average on the texel corners is exact; the
+    // port's own groups, in the screen's pixels, sample the levels a picture shown smaller needs.
+    if (pRule && pRule->panel != HudTheme::kPartCount)
     {
         state |= kStateNoMip;
     }
