@@ -398,8 +398,10 @@ void BuildScreen()
     Picture& out = sPictures[kScreenSlot][0];
     const std::vector<f32> flat = FlatColours();
     const std::vector<f32> h = TexelHeights();
+    // Its distances and slopes set at 4 texels a block, kept in blocks at any other.
+    const f32 slope = 1.3f * kTexelsPerBlock / 4, fall = 0.3f * 4 / kTexelsPerBlock;
     const std::vector<f32> bevel = Blur(h, 1);
-    const std::vector<f32> wide = Blur(h, 6);
+    const std::vector<f32> wide = Blur(h, 6 * kTexelsPerBlock / 4);
     const s32 n = kMapTexels;
     out.mWidth = out.mHeight = n;
     out.mPixels.resize(map.mPixels.size());
@@ -417,15 +419,15 @@ void BuildScreen()
                 const s32 yy = y + dy < 0 ? 0 : (y + dy >= n ? n - 1 : y + dy);
                 return bevel[static_cast<size_t>(yy) * n + xx];
             };
-            const f32 nx = (b(-1, 0) - b(1, 0)) * 1.3f, ny = (b(0, -1) - b(0, 1)) * 1.3f;
+            const f32 nx = (b(-1, 0) - b(1, 0)) * slope, ny = (b(0, -1) - b(0, 1)) * slope;
             const f32 nl = sqrtf(nx * nx + ny * ny + 1.0f);
             const f32 diffuse = Max((nx * lx + ny * ly + lz) / nl, 0.0f) / lz;
             const f32 spec = 0.5f * Max(Pow28(Max((nx * hx + ny * hy + hz) / (nl * hl), 0.0f)) - flatSpec, 0.0f);
             // What stands higher to the top left shades this texel, the further the more it must rise.
             f32 shadow = 0.0f;
-            for (s32 k = 1; k <= 14 && x >= k && y >= k && shadow < 1.0f; k++)
+            for (s32 k = 1; k <= 14 * kTexelsPerBlock / 4 && x >= k && y >= k && shadow < 1.0f; k++)
             {
-                shadow = Max(shadow, Clamp01((h[i - static_cast<size_t>(k) * (n + 1)] - h[i] - k * 0.3f) * 1.5f));
+                shadow = Max(shadow, Clamp01((h[i - static_cast<size_t>(k) * (n + 1)] - h[i] - k * fall) * 1.5f));
             }
             const f32 occlusion = Clamp01((wide[i] - h[i]) * 0.22f);
             const f32 edge = x > 0 && x < n - 1 && y > 0 && y < n - 1
