@@ -2,7 +2,9 @@
 #include "Camera.hpp"
 #if defined(GTA2_PORT)
 // Port: frames between logic steps, the port's lights (headlights, light effects), the day and night cycle,
-// the 3DS's map cache, ambient occlusion and FIRE SMOKE.
+// the 3DS's map cache, ambient occlusion, FIRE SMOKE, GUN EFFECTS and BLOOD EFFECTS.
+#include "../port/src/blood_effects.hpp"
+#include "../port/src/gun_fx.hpp"
 #include "../port/src/frame_loop.hpp"
 #include "../port/src/lights.hpp"
 #include "../port/src/day_night.hpp"
@@ -3618,6 +3620,12 @@ void MapRenderer::Draw()
     {
         if (zLayer != 0)
         {
+#if defined(GTA2_PORT)
+            // Port: GUN EFFECTS' casings on the ground, under the sprites at this height.
+            PortGunFx::DrawGround(zLayer);
+            // Port: BLOOD EFFECTS' tyre tracks at this height, drawn with its sprites (SpriteTree::Draw).
+            PortBloodEffects::GroundLayer(zLayer);
+#endif
             gSpriteRenderer->Draw(zLayer); // draw all sprites at zLayer
 #if defined(GTA2_PORT) && !defined(__3DS__)
             // Port: FIRE SMOKE at this height, with the sprites, so that the blocks drawn next hide it as they do them.
@@ -3729,6 +3737,31 @@ void MapRenderer::Draw()
             // Begin with the blocks at the center of the camera and go away
             // In the end render in reverse order: far blocks to the nearest ones
             // (the coordinates are written in the calls, see AddToDrawListByVal)
+#if defined(GTA2_PORT)
+            // Port: the order starts at the camera's block, not at the middle of the block range, so that two neighbouring
+            // blocks keep their order while the camera moves inside a block and their overlapping faces don't flicker.
+            const s32 cam_x = gViewCamera->mCurPos.mX.ToInt();
+            const s32 cam_y = gViewCamera->mCurPos.mY.ToInt();
+            const s32 x_rel_max = cam_x - min_x > max_x - cam_x ? cam_x - min_x : max_x - cam_x;
+            const s32 y_rel_max = cam_y - min_y > max_y - cam_y ? cam_y - min_y : max_y - cam_y;
+            for (s32 ypos_rel = 0; ypos_rel <= y_rel_max; ypos_rel++)
+            {
+                for (s32 xpos_rel = 0; xpos_rel <= x_rel_max; xpos_rel++)
+                {
+                    const s32 xs[2] = {cam_x + xpos_rel, cam_x - xpos_rel};
+                    const s32 ys[2] = {cam_y + ypos_rel, cam_y - ypos_rel};
+                    for (s32 i = 0; i < 4; i++)
+                    {
+                        const s32 x = xs[i & 1];
+                        const s32 y = ys[i >> 1];
+                        if (x >= min_x && x <= max_x && y >= min_y && y <= max_y)
+                        {
+                            AddToDrawListByVal(this, x, y);
+                        }
+                    }
+                }
+            }
+#else
             for (s32 ypos_rel = y_semi_distance - 1; ypos_rel >= 0; ypos_rel--)
             {
                 for (s32 xpos_rel = x_semi_distance - 1; xpos_rel >= 0; xpos_rel--)
@@ -3739,6 +3772,7 @@ void MapRenderer::Draw()
                     AddToDrawListByVal(this, min_x + xpos_rel, min_y + ypos_rel);
                 }
             }
+#endif
 
             // Now draw tiles in reverse order
             s32 j = mCurrDrawLayerSize - 1;
@@ -3754,6 +3788,9 @@ void MapRenderer::Draw()
 #endif
         }
     }
+#if defined(GTA2_PORT)
+    PortBloodEffects::GroundLayer(7);
+#endif
     gSpriteRenderer->Draw(7);    // draw all sprites on the highest layer
 #if defined(GTA2_PORT) && !defined(__3DS__)
     // Port: FIRE SMOKE above the highest layer.

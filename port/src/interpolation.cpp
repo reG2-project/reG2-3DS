@@ -381,7 +381,7 @@ void ApplyAttached()
 {
     for (size_t i = 0; i < sOwners.size(); i++)
     {
-        const Sprite* pOwner = sOwners[i].mpSprite;
+        Sprite* pOwner = sOwners[i].mpSprite;
         const Pose& step = sOwners[i].mAtStep;
         const Pose& before = sPoses[SlotOf(pOwner)];
         if (before.mId != step.mId || Abs(TurnBetween(before.mRot, step.mRot)) > kMaxAttachedTurn)
@@ -422,6 +422,11 @@ void ApplyAttached()
             pSprite->mRotation = pOwner->mRotation + a->mOffsetRot;
             pSprite->mRotation.Normalize();
             pSprite->InvalidateZColAndBBoxes();
+            // On a car, the higher of its layer and the car's, as the step gives it (PropagateMaxZLayer)
+            if (pOwner->AsCar() && pSprite->ComputeZLayer() < pOwner->ComputeZLayer())
+            {
+                pSprite->set_z_col(pOwner->ComputeZLayer());
+            }
         }
     }
 }
