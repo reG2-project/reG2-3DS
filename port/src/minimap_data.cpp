@@ -219,7 +219,7 @@ void ReadTile(s32 tile)
     {
         for (s32 cx = 0; cx < kTexelsPerBlock; cx++)
         {
-            f32 sum[3] = {0, 0, 0};
+            u32 sum[3] = {0, 0, 0};
             s32 n = 0;
             for (s32 y = cy * cell; y < (cy + 1) * cell; y++)
             {
@@ -251,10 +251,13 @@ void ReadTile(s32 tile)
 // the ground lets the one below show, as for tree tops and wires (render_map.py), and so does a lid without a tile.
 bool TopLid(s32 x, s32 y, s32* pHeight, u16* pLid)
 {
-    for (s32 z = kLevels - 1; z >= 0; z--)
+    // Its column's blocks, as Map_0x370::GetBlockOrNull finds them.
+    gmp_compressed_map_32* pDmap = gMap_0x370->mpDmap;
+    const gmp_col_info* pCol = reinterpret_cast<const gmp_col_info*>(&pDmap->mpColumn[*pDmap->get_base(y, x)]);
+    for (s32 z = (pCol->mHeight < kLevels ? pCol->mHeight : kLevels) - 1; z >= pCol->mOffset; z--)
     {
-        const gmp_block_info* pBlock = gMap_0x370->GetBlockOrNull(static_cast<u8>(x), static_cast<u8>(y), static_cast<u8>(z));
-        const s32 tile = pBlock ? pBlock->mLid & block_face::tile_idx_mask : 0;
+        const gmp_block_info* pBlock = &pDmap->mBlock[pCol->mBlockd[z - pCol->mOffset]];
+        const s32 tile = pBlock->mLid & block_face::tile_idx_mask;
         if (!tile || tile >= kStyleTiles)
         {
             continue;
@@ -325,7 +328,7 @@ void FindLand()
 // a shadow to the bottom right of what stands higher (render_map.py's shading).
 void BuildMap()
 {
-    static s8 sHeight[kMapBlocks][kMapBlocks];
+    s8 (&sHeight)[kMapBlocks][kMapBlocks] = sHeights;
     static u16 sLid[kMapBlocks][kMapBlocks];
     for (f32& clear : sTileClear)
     {
@@ -503,18 +506,34 @@ void AddPin(f32 x, f32 y, Slot slot, f32 apart)
     sPins.push_back(Pin{x, y, slot});
 }
 
-// The church: an area where the player on foot starts a thread whose first commands save the game (THREAD_DECLARE5,
-// then DO_SAVE_GAME, as tools/fullmap.py reads the .scr). The trigger's position is the area's centre (its touch point).
-void FindChurches()
+// The pins the level's script declares, read once per script, its commands staying as loaded. The church: an area where
+// the player on foot starts a thread whose first commands save the game (THREAD_DECLARE5, then DO_SAVE_GAME, as
+// tools/fullmap.py reads the .scr), at the area's centre (its touch point). The garages: the car shop bays
+// (car_shop_130 objects) it sets (OBJ_DATA, opcodes 15 to 20, as tools/fullmap.py reads them).
+std::vector<Pin> sScriptPins;
+char sScriptName[sizeof(ScriptManager::mFullScrFileName)];
+
+void ReadScriptPins()
 {
-    if (!gScriptManager)
+    if (!strcmp(sScriptName, gScriptManager->mFullScrFileName))
     {
         return;
     }
+    strcpy(sScriptName, gScriptManager->mFullScrFileName);
+    sScriptPins.clear();
     const u16 kNumBasePointers = GTA2_COUNTOF(gScriptManager->mBasePointers);
     for (u16 i = 0; i < kNumBasePointers; i++)
     {
         const SCR_CMD_HEADER* pCmd = gScriptManager->GetBasePointer(i);
+        if (pCmd && pCmd->mType >= SCRCMD_OBJ_DECSET_2D && pCmd->mType <= SCRCMD_OBJ_DECSET_3D_STR)
+        {
+            const SCR_OBJ_DATA* pObj = reinterpret_cast<const SCR_OBJ_DATA*>(pCmd);
+            if (pObj->mObjId == objects::car_shop_130)
+            {
+                sScriptPins.push_back(Pin{ToF(pObj->mPos.x), ToF(pObj->mPos.y), kGarageSlot});
+            }
+            continue;
+        }
         if (!pCmd || pCmd->mType != SCRCMD_THREAD_DECLARE5)
         {
             continue;
@@ -534,32 +553,33 @@ void FindChurches()
         }
         if (saves)
         {
-            sPins.push_back(Pin{ToF(pArea->mX), ToF(pArea->mY), kSaveSlot});
+            sScriptPins.push_back(Pin{ToF(pArea->mX), ToF(pArea->mY), kSaveSlot});
         }
     }
 }
 
-// The garages: car shop bays (car_shop_130 objects), each respraying or selling a car weapon (Car::HandleShops), in a
-// row two blocks apart: one pin for the row. Those the level's script declares (OBJ_DATA, opcodes 15 to 20, as
-// tools/fullmap.py reads them), wherever the player is, and those in the object pool, which a job's script may add.
+void FindChurches()
+{
+    for (const Pin& pin : sScriptPins)
+    {
+        if (pin.mSlot == kSaveSlot)
+        {
+            sPins.push_back(pin);
+        }
+    }
+}
+
+// The garages: car shop bays, each respraying or selling a car weapon (Car::HandleShops), in a row two blocks apart: one
+// pin for the row. Those the level's script declares, wherever the player is, and those in the object pool, which a
+// job's script may add.
 void FindGarages()
 {
     const f32 kRow = 12.0f;
-    if (gScriptManager)
+    for (const Pin& pin : sScriptPins)
     {
-        const u16 kNumBasePointers = GTA2_COUNTOF(gScriptManager->mBasePointers);
-        for (u16 i = 0; i < kNumBasePointers; i++)
+        if (pin.mSlot == kGarageSlot)
         {
-            const SCR_CMD_HEADER* pCmd = gScriptManager->GetBasePointer(i);
-            if (!pCmd || pCmd->mType < SCRCMD_OBJ_DECSET_2D || pCmd->mType > SCRCMD_OBJ_DECSET_3D_STR)
-            {
-                continue;
-            }
-            const SCR_OBJ_DATA* pObj = reinterpret_cast<const SCR_OBJ_DATA*>(pCmd);
-            if (pObj->mObjId == objects::car_shop_130)
-            {
-                AddPin(ToF(pObj->mPos.x), ToF(pObj->mPos.y), kGarageSlot, kRow);
-            }
+            AddPin(pin.mX, pin.mY, kGarageSlot, kRow);
         }
     }
     for (Object* pObj = gObject_2C_Pool ? gObject_2C_Pool->GetFirstUsed() : NULL; pObj; pObj = pObj->mpNext)
@@ -690,6 +710,7 @@ void ReadGangColour(s32 arrowColour)
 
 Picture sPictures[kNumSlots][2];
 bool sWater[kMapBlocks][kMapBlocks];
+s8 sHeights[kMapBlocks][kMapBlocks];
 std::vector<Pin> sPins;
 std::vector<Turf> sTurfs;
 std::vector<Gang*> sGangs;
@@ -699,7 +720,8 @@ f32 sWaypointX, sWaypointY;
 
 u32 Rgba(f32 r, f32 g, f32 b, f32 a)
 {
-    const auto byte = [](f32 v) { return static_cast<u32>(fminf(fmaxf(v, 0.0f), 1.0f) * 255.0f + 0.5f); };
+    // Compares, not fminf and fmaxf, calls on some C libraries: the map's pictures take hundreds of thousands of these.
+    const auto byte = [](f32 v) { return v <= 0.0f ? 0u : v >= 1.0f ? 255u : static_cast<u32>(v * 255.0f + 0.5f); };
     return byte(r) | (byte(g) << 8) | (byte(b) << 16) | (byte(a) << 24);
 }
 
@@ -785,6 +807,27 @@ void BuildStyled()
         }
         colours.push_back(rgb);
     }
+    // Built again only when the map, the territories or their colours changed.
+    static u32 sBuiltKey;
+    u32 key = 2166136261u ^ sPictures[kMapSlot][0].mVersion;
+    const auto mix = [&key](const void* p, size_t size) {
+        for (size_t i = 0; i < size; i++)
+        {
+            key = (key ^ static_cast<const u8*>(p)[i]) * 16777619u;
+        }
+    };
+    mix(colours.data(), colours.size() * sizeof(colours[0]));
+    for (const Turf& turf : sTurfs)
+    {
+        const size_t g = std::find(sGangs.begin(), sGangs.end(), turf.mGang) - sGangs.begin();
+        mix(&g, sizeof(g));
+        mix(turf.mRect, sizeof(turf.mRect));
+    }
+    if (sPictures[kStyledSlot][0].mVersion && key == sBuiltKey)
+    {
+        return;
+    }
+    sBuiltKey = key;
     memset(sTurf, -1, sizeof(sTurf));
     for (const Turf& turf : sTurfs)
     {
@@ -872,6 +915,10 @@ void Step()
     {
         sPinCountdown = kPinRefreshSteps;
         sPins.clear();
+        if (gScriptManager)
+        {
+            ReadScriptPins();
+        }
         FindTurfs();
         FindStations();
         FindGarages();
@@ -888,6 +935,8 @@ void Reset()
     sBuilt = false;
     sPinCountdown = 0;
     sPins.clear();
+    sScriptPins.clear();
+    sScriptName[0] = 0;
     sTurfs.clear();
     sGangs.clear();
     sDistricts.clear();
@@ -898,6 +947,9 @@ void Reset()
     if (!IsNetworkGame() && gGtx_0x106C && gMap_0x370 && gMap_0x370->mpDmap && gMap_0x370->mpDmap->mBlock && Load())
     {
         BuildMap();
+        ReadyScreen();
+        // Its texture uploaded while the level loads rather than on the first frame that shows it.
+        DrawPicture(kScreenSlot, 0, NULL, NULL, 0);
         FindDistricts();
         sBuilt = true;
     }

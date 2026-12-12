@@ -74,6 +74,8 @@ class C3DRenderer : public IRenderer
     bool HudScreenDue() override;
     bool KeepHudGroup(u32 key) override;
     s32 HudScreenWidth() const override;
+    bool HudScreenPlace(s32 group, f32* pRect) override;
+    bool HudScreenPointer(f32* pX, f32* pY) override;
     u32 GetUploadCount() const { return mUploads; }
     // Storage for a size x size texture (a power of two) that the caller fills in the tiled order (TiledIndex), then
     // UnlockTiled: RGB565 texels, or with alphaOnly A8 ones drawn in the vertex colour. Null if it does not fit.

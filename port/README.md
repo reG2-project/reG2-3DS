@@ -9,7 +9,7 @@ Native builds of the decompiled game with clang, 64-bit and 32-bit. Plan: `docs/
 | Windows (MinGW, x86_64) | the same as Linux | `toolchain-mingw64-clang.cmake` |
 | Windows (MinGW, i686) | the same as Linux; `-DGTA2_PORT_DIRECTX=ON` for DMA's DirectX, Miles and Bink DLLs | `toolchain-mingw32-clang.cmake` |
 | macOS (universal: arm64 and x86_64) | the same as Linux, OpenGL 3.3 core; makes `reG2.app` | none (Xcode's clang) |
-| Android (arm64) | the same as Linux, OpenGL ES 3.0, touch controls; an APK made with Gradle ([android/README.md](android/README.md)) | the NDK's |
+| Android (arm64 and 32-bit ARM) | the same as Linux, OpenGL ES 3.0, touch controls; an APK made with Gradle ([android/README.md](android/README.md)) | the NDK's |
 
 ## Windows
 
@@ -36,7 +36,7 @@ Khronos headers, which macOS lacks.
 
 ## Android
 
-An arm64 APK: SDL's Android activity around the game built as `libmain.so` from this CMake project, the setup with
+One APK for arm64 and 32-bit ARM: SDL's Android activity around the game built as `libmain.so` from this CMake project, the setup with
 SDL's dialogs, and touch controls. `android/deps.sh` builds the libraries with
 the NDK, then Gradle the APK; [android/README.md](android/README.md) has the steps.
 
@@ -193,12 +193,19 @@ shadows, the day and night cycle, twin stick controls, AUTOSAVE, RETRY JOBS and 
 keys, the mouse or a pad (Left and Right, or LB and RB, as the hint under it shows); every setting can
 be changed later. `GTA2_WELCOME=1` shows the screen again.
 
-OPTIONS has five pages: GAME (language, text speed, AUTOSAVE, RETRY JOBS, FRENZY RESPAWN, INFINITE LIVES, blood, lighting and the
+OPTIONS has five pages: GAME (language, text speed, AUTOSAVE, RETRY JOBS, FRENZY RESPAWN, INFINITE LIVES, blood and BLOOD EFFECTS, lighting and the
 day and night cycle), GRAPHICS, DISPLAY (full screen, frame rate, zoom, HUD), SOUND and CONTROLS.
+On GAME, BLOOD EFFECTS (`port_blood_effects`, on in ENHANCED, under BLOOD) adds blood the original design document asked for and the game
+never had. A car that kills a ped at speed keeps a little of its blood where it hit; new blood covers the oldest a drop
+at a time, and a respray or a repair washes it off. Tyres and feet that go through a pool of blood leave a short red
+track or a few footprints, and some of the blood a bullet throws off a ped stays where it lands. All of it dries
+after a while. A slow knock leaves no blood on the car. It needs BLOOD on.
 On GRAPHICS, AMBIENT OCCLUSION (`gl_ambient_occlusion`, on in ENHANCED) softly shades inner corners and the foot of
 walls, worked out from the map's blocks, in every LIGHTING mode.
 FIRE EFFECTS (`gl_fire_effects`, on in ENHANCED) adds heat haze over the flames and a plume of smoke, drawn from the
 game's own smoke frames and lit by the fires, with a few embers, over burning cars, wrecks and fires.
+GUN EFFECTS (`port_gun_effects`, on in ENHANCED) adds two effects the original design document planned but the game
+never had: guns throw out spent casings, a few brass pixels, and a machine gun smokes after about 30 shots in a row.
 TEXTURE FILTERING (`gl_texture_filter`) is BILINEAR as the original, ANISOTROPIC (mipmaps, on in ENHANCED),
 PIXELATED: the game's textures drawn as sharp squares of texels, the menus left smooth, or SHARP BILINEAR: the same squares with their edges blended over one screen pixel, so they keep an even size as the camera moves.
 Their settings are grouped under small titles, and the less common ones say under the page what they
@@ -256,6 +263,7 @@ machine) is not read. The DISPLAY settings page chooses how often frames are dra
   does not give its refresh rate, a timer paces them.
 - DISPLAY MODE (`port_fullscreen_width`, `_height`, `_centihz`): full screen at the desktop's
   mode (borderless) or one of the screen's own modes (resolution and refresh rate).
+- ASPECT RATIO (`port_aspect_ratio`): AUTO follows the screen, the others keep that shape with black bars.
 
 After a stall the game catches up at most 4 steps before the next frame, then drops the rest.
 

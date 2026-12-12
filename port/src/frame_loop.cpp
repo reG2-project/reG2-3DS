@@ -88,6 +88,16 @@ unsigned port_WaitRefresh();
 unsigned long long port_RefreshNs();
 // The frame begun is presented once that many more refreshes have come, at the end of its slot.
 void port_HoldPresent(unsigned refreshes);
+// The main thread's waits so far (refresh, GPU, screen) on port_NowNs's clock (port/3ds/stats_3ds.cpp).
+unsigned long long port_WaitNs();
+#else
+namespace
+{
+unsigned long long port_WaitNs()
+{
+    return 0;
+}
+} // namespace
 #endif
 
 namespace PortFrameLoop
@@ -125,7 +135,7 @@ bool sDrawDue;
 #endif
 
 // GTA2_LOOP_TRACE=<file>: the player's position after each step, the drawn camera and player each frame.
-// GTA2_LOOP_STATS=1: steps and frames per second, and the time each takes, on stderr.
+// GTA2_LOOP_STATS=1: steps and frames per second, the time each takes (a draw's less its waits) and the waits, on stderr.
 FILE* spTrace;
 bool sStats;
 u32 sStepCount;
@@ -136,7 +146,9 @@ u32 sStatsSteps;
 u32 sStatsDraws;
 unsigned long long sStatsStepNs;
 unsigned long long sStatsDrawNs;
+unsigned long long sStatsWaitNs;
 unsigned long long sStatsT0;
+unsigned long long sStatsWait0;
 unsigned long long sStatsStart;
 // SHOW FPS: the draws since sFpsStart, and sFps, their rate over the last half second.
 u32 sFpsDraws;
@@ -345,15 +357,16 @@ void Stats(unsigned long long now)
         u32 jumped;
         u32 snapped;
         PortInterp::TakeCounts(&moved, &jumped, &snapped);
-        StatsPrintf("loop: %.2f steps/s, %.1f frames/s (frame limit %u, %u refreshes per frame), %.2f ms per step, %.2f ms per draw, sprites per frame: %.1f in between, %.2f jumped, %.2f snapped round\n",
+        StatsPrintf("loop: %.2f steps/s, %.1f frames/s (frame limit %u, %u refreshes per frame), %.2f ms per step, %.2f ms per draw, %.2f ms waiting, sprites per frame: %.1f in between, %.2f jumped, %.2f snapped round\n",
                 sStatsSteps / seconds, sStatsDraws / seconds, sMaxFps, sRefreshesPerFrame, sStatsStepNs / 1e6 / (sStatsSteps ? sStatsSteps : 1),
-                sStatsDrawNs / 1e6 / (sStatsDraws ? sStatsDraws : 1), moved / (f64)(sStatsDraws ? sStatsDraws : 1),
+                sStatsDrawNs / 1e6 / (sStatsDraws ? sStatsDraws : 1), sStatsWaitNs / 1e6 / (sStatsDraws ? sStatsDraws : 1), moved / (f64)(sStatsDraws ? sStatsDraws : 1),
                 jumped / (f64)(sStatsDraws ? sStatsDraws : 1), snapped / (f64)(sStatsDraws ? sStatsDraws : 1));
         sStatsStart = now;
         sStatsSteps = 0;
         sStatsDraws = 0;
         sStatsStepNs = 0;
         sStatsDrawNs = 0;
+        sStatsWaitNs = 0;
     }
 }
 } // namespace
@@ -547,6 +560,7 @@ void BeginDraw()
 {
     PORT_PROF(kLoopBeginDraw);
     sStatsT0 = sStats ? port_NowNs() : 0;
+    sStatsWait0 = sStats ? port_WaitNs() : 0;
     sInDraw = true;
     sDrawSteps = sStepsSinceDraw;
     if (!Original())
@@ -569,7 +583,13 @@ void EndDraw()
         sStepsSinceDraw = 0;
         sInDraw = false;
         sStatsDraws++;
-        sStatsDrawNs += sStats ? port_NowNs() - sStatsT0 : 0;
+        if (sStats)
+        {
+            const unsigned long long drawNs = port_NowNs() - sStatsT0;
+            const unsigned long long waitNs = port_WaitNs() - sStatsWait0;
+            sStatsWaitNs += waitNs < drawNs ? waitNs : drawNs;
+            sStatsDrawNs += waitNs < drawNs ? drawNs - waitNs : 0;
+        }
         sFpsDraws++;
         const unsigned long long now = port_NowNs();
         if (now - sFpsStart >= 500000000ull)

@@ -6,7 +6,6 @@
 #include "../src/prof.hpp"
 #include "../src/hud_screen.hpp"
 #include "hud_theme.hpp"
-#include "minimap.hpp"
 #include "stereo_game.hpp"
 #include <3ds.h>
 #include <citro3d.h>
@@ -97,7 +96,7 @@ const s32 kMaxTexSize = 1024;
 // The bottom screen is drawn in one frame of that many (the game leaves its HUD draws out of the others), and only
 // when what it shows changed.
 const u32 kBottomEvery = 2;
-// A change of the minimap alone waits that long after the last draw (ms): its draw is most of the screen's cost.
+// A change of the minimap alone waits that long after the last draw (ms): it changes in most frames as the player moves.
 const u64 kMinimapMs = 100;
 // The HUD's vertex offset: D3D pixel centres are on integers, the PICA's on halves. An eighth of a pixel short keeps
 // D3D's pixels and texels while nearest sampling stays clear of the texel edges, which the GPU rounds either way.
@@ -497,8 +496,8 @@ struct HudGroupRules
 };
 
 // The bottom screen: gang bars and pager on the left, the status row along the top, wanted level, power-ups and
-// weapon below it, the brief (scrolling when long) bottom left and the minimap in its frame bottom right; each part
-// in its panel (HudTheme::Part). Without the minimap the brief takes the whole bottom row.
+// weapon below it, the brief (scrolling when long) bottom left and the minimap bottom right; each part in its panel
+// (HudTheme::Part), the minimap in its own frame (PortMinimap). Without the minimap the brief takes the whole bottom row.
 const HudTheme::Rect kHudPanels[HudTheme::kPartCount] = {
     {2, 2, 102, 80},     // kGangs
     {2, 84, 102, 124},   // kPager
@@ -508,9 +507,12 @@ const HudTheme::Rect kHudPanels[HudTheme::kPartCount] = {
     {2, 128, 206, 238},  // kBrief
 };
 const s16 kBriefRightNoMinimap = 318;
-const HudTheme::Rect kMinimapFrame = {208, 128, 318, 238};
+// The minimap's place, as tall as its skin's art (100 for the police scanner) to show it pixel for pixel.
+const ScreenRect kMinimapPlace = {213, 133, 313, 233};
 // GTA2_3DS_MINIMAP=wide: the whole bottom row while no brief shows.
-const HudTheme::Rect kMinimapWideFrame = {2, 128, 318, 238};
+const ScreenRect kMinimapWidePlace = {2, 133, 318, 233};
+// The pause menu's MAP: the whole screen.
+const ScreenRect kMapPlace = {0, 0, 320, 240};
 
 enum MinimapMode
 {
@@ -532,6 +534,9 @@ const HudRule kBriefRules[] = {
     {kAll, 0, -244, {64, 130, 206, 236}, true, HudTheme::kBrief},
 };
 const HudRule kPagerRules[] = {{kAll, 21, -2, {0, 80, 104, 128}, false, HudTheme::kPager}};
+// The port's own groups draw in the bottom screen's pixels, in no panel.
+const HudRule kMinimapRules[] = {{kAll, 0, 0, kMinimapPlace, false, HudTheme::kPartCount}};
+const HudRule kMapRules[] = {{kAll, 0, 0, kMapPlace, false, HudTheme::kPartCount}};
 
 #define HUD_RULES(rules) {rules, (s32)(sizeof(rules) / sizeof(rules[0]))}
 const HudGroupRules kHudGroups[PortHudScreen::kGroupCount] = {
@@ -541,6 +546,8 @@ const HudGroupRules kHudGroups[PortHudScreen::kGroupCount] = {
     HUD_RULES(kGangRules),
     HUD_RULES(kBriefRules),
     HUD_RULES(kPagerRules),
+    HUD_RULES(kMinimapRules),
+    HUD_RULES(kMapRules),
 };
 #undef HUD_RULES
 
@@ -627,6 +634,13 @@ struct C3DRenderer::Impl : HudTheme::Sink
     // Set while the group being drawn goes to the bottom screen: its batches wait for the end of the frame.
     const HudGroupRules* mHudGroup;
     const HudRule* mBatchRule;
+    s32 mBatchGroup;
+    // The port's groups' clip (SetClipRect), in bottom screen pixels.
+    ScreenRect mHudClip;
+    // The MAP drew in this frame: the bottom screen shows it alone.
+    bool mMapDrawn;
+    // The brief showed in the bottom screen's last drawn frame: the minimap is not wide.
+    bool mBriefShown;
     struct HudBatch
     {
         s32 start, count;
@@ -635,6 +649,7 @@ struct C3DRenderer::Impl : HudTheme::Sink
         ScreenRect scissor;
         bool scroll;
         u32 vertsHash; // VertsHash of its vertices, 0 until known
+        s32 group;     // PortHudScreen::Group
     };
     std::vector<HudBatch> mHudBatches;
     u32 mHudPanels; // a bit per HudTheme::Part drawn in this frame
@@ -667,6 +682,7 @@ struct C3DRenderer::Impl : HudTheme::Sink
     MinimapMode mMinimap;
     HudTheme::Rect mPanels[HudTheme::kPartCount];
     HudRule mBriefRules[sizeof(kBriefRules) / sizeof(kBriefRules[0])];
+    HudRule mMinimapRule;
     HudGroupRules mGroups[PortHudScreen::kGroupCount];
     // The target drawn on, landscape.
     s32 mTargetW, mTargetH;
@@ -738,7 +754,8 @@ struct C3DRenderer::Impl : HudTheme::Sink
     void Flush();
     void SetLights(const RLight* pLights, s32 count, const f32* pAmbient, f32 unlitAmbient);
     f32 ScrollOffset();
-    u32 BottomSignature(f32 scroll, bool wide) const;
+    // groups: a bit per PortHudScreen::Group whose batches count.
+    u32 BottomSignature(f32 scroll, u32 groups) const;
     bool BottomDue() const { return !mBottomFrame || mFrame % kBottomEvery == 0; }
     void DrawHud();
     void EndKeep();
@@ -1542,12 +1559,16 @@ void C3DRenderer::Impl::Append(const RVertex* pVerts, s32 count, RTexture* pTex,
         state |= RS_FILTER_LINEAR;
     }
     state &= ~C3DRenderer::kStateNearest;
-    if (pRule)
+    // The game's HUD at half size samples the first level, whose bilinear average on the texel corners is exact; the
+    // port's own groups, in the screen's pixels, sample the levels a picture shown smaller needs.
+    if (pRule && pRule->panel != HudTheme::kPartCount)
     {
         state |= kStateNoMip;
     }
     RTexture* pBind = pTex && pTex->mPage ? &pTex->mPage->mTex : pTex;
-    if (mVertCount > mBatchStart && (pBind != mBatchTex || state != mBatchState || scissor != mBatchScissor || pRule != mBatchRule))
+    const s32 group = mHudGroup ? (s32)(mHudGroup - mGroups) : PortHudScreen::kWorld;
+    if (mVertCount > mBatchStart &&
+        (pBind != mBatchTex || state != mBatchState || scissor != mBatchScissor || pRule != mBatchRule || group != mBatchGroup))
     {
         Flush();
     }
@@ -1564,6 +1585,7 @@ void C3DRenderer::Impl::Append(const RVertex* pVerts, s32 count, RTexture* pTex,
     mBatchState = state;
     mBatchScissor = scissor;
     mBatchRule = pRule;
+    mBatchGroup = group;
     mFrameDrew = true;
     if (mSliderUp && !mWorldDrawn && !pRule)
     {
@@ -1619,7 +1641,7 @@ void C3DRenderer::Impl::Append(const RVertex* pVerts, s32 count, RTexture* pTex,
             d.shade = -1.0f;
         }
     }
-    if (pRule)
+    if (pRule && pRule->panel != HudTheme::kPartCount)
     {
         mHudPanels |= 1u << pRule->panel;
     }
@@ -1679,7 +1701,7 @@ void C3DRenderer::Impl::Flush()
     PORT_PROF(kFlush);
     if (mBatchRule)
     {
-        const HudBatch batch = {mBatchStart, n, mBatchTex, mBatchState, mBatchScissor, mBatchRule->scroll, 0};
+        const HudBatch batch = {mBatchStart, n, mBatchTex, mBatchState, mBatchScissor, mBatchRule->scroll, 0, mBatchGroup};
         mHudBatches.push_back(batch);
         mBatchStart = mVertCount;
         return;
@@ -1732,16 +1754,19 @@ static u32 VertsHash(const C3DVertex* pVerts, s32 count)
 }
 
 // What the bottom screen would show: its panels, scroll and HUD batches, with their vertices and textures.
-u32 C3DRenderer::Impl::BottomSignature(f32 scroll, bool wide) const
+u32 C3DRenderer::Impl::BottomSignature(f32 scroll, u32 groups) const
 {
     u32 h = 2166136261u;
     const auto mix = [&h](u32 v) { h = (h ^ v) * 16777619u; };
     mix(mHudPanels);
-    mix(wide);
     mix((u32)(s32)scroll);
     for (size_t i = 0; i < mHudBatches.size(); i++)
     {
         const HudBatch& b = mHudBatches[i];
+        if (!(groups & (1u << b.group)))
+        {
+            continue;
+        }
         mix((u32)(size_t)b.tex);
         mix(b.tex ? b.tex->mVersion : 0);
         mix(b.state);
@@ -1753,33 +1778,37 @@ u32 C3DRenderer::Impl::BottomSignature(f32 scroll, bool wide) const
     return h;
 }
 
-// The bottom screen, after the top one: cleared, with the HUD's batches of the frame. In a frame that is not
-// BottomDue, or when nothing on it changed, it is left alone and keeps showing its last frame.
+// The bottom screen, after the top one: cleared, with the HUD's batches of the frame, or the MAP's alone while it
+// shows. In a frame that is not BottomDue, or when nothing on it changed, it is left alone and keeps showing its last
+// frame.
 void C3DRenderer::Impl::DrawHud()
 {
     PORT_PROF(kPresentBottom);
     const u64 t0 = svcGetSystemTick();
+    const bool map = mMapDrawn;
+    mMapDrawn = false;
     if (!mBottom)
     {
         mHudBatches.clear();
         return;
     }
-    // While the pause menu is open the city's map takes the whole screen, in every frame to follow the stylus.
-    const u32 pauseMap = Minimap::UpdatePause(*mOwner);
-    if (!BottomDue() && !pauseMap)
+    // The MAP follows the stylus: drawn in every frame.
+    if (!BottomDue() && !map)
     {
         mHudBatches.clear();
         mHudPanels = 0;
         Stats3DS_AddBottom(svcGetSystemTick() - t0, false);
         return;
     }
-    const f32 scroll = ScrollOffset();
-    // The minimap shows with the HUD, in game only.
-    const u32 minimap = !pauseMap && mHudPanels && mMinimap != kMinimapOff ? Minimap::Update(*mOwner) : 0;
-    const bool wide = mMinimap == kMinimapWide && !(mHudPanels & (1u << HudTheme::kBrief));
-    const u32 hud = pauseMap ? 0 : BottomSignature(scroll, wide);
-    const u32 sig = pauseMap ? pauseMap : (hud ^ minimap) * 16777619u;
-    const bool minimapWaits = !pauseMap && hud == mBottomHudSig && osGetTime() - mBottomMs < kMinimapMs;
+    const f32 scroll = map ? 0.0f : ScrollOffset();
+    const u32 kMapBit = 1u << PortHudScreen::kMap, kMinimapBit = 1u << PortHudScreen::kMinimap;
+    const u32 hud = map ? 0 : BottomSignature(scroll, ~(kMapBit | kMinimapBit));
+    const u32 sig = map ? BottomSignature(0.0f, kMapBit) : (hud ^ BottomSignature(0.0f, kMinimapBit)) * 16777619u;
+    const bool minimapWaits = !map && hud == mBottomHudSig && osGetTime() - mBottomMs < kMinimapMs;
+    if (!map)
+    {
+        mBriefShown = (mHudPanels & (1u << HudTheme::kBrief)) != 0;
+    }
     if (mBottomFrame && (sig == mBottomSig || minimapWaits))
     {
         mHudBatches.clear();
@@ -1797,23 +1826,12 @@ void C3DRenderer::Impl::DrawHud()
     mTargetH = kBottomH;
     C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, mUniProjection, &mBottomProjection);
     mStateValid = false;
-    if (pauseMap)
-    {
-        Minimap::DrawPause(*mOwner, *this);
-        Flush();
-        mHudBatches.clear();
-        mHudPanels = 0;
-    }
-    if (mHudPanels)
+    if (mHudPanels && !map)
     {
         HudTheme::Draw(*mOwner, *this, mPanels, mHudPanels);
-        if (minimap)
-        {
-            Minimap::Draw(*mOwner, *this, wide ? kMinimapWideFrame : kMinimapFrame);
-        }
         Flush();
-        mHudPanels = 0;
     }
+    mHudPanels = 0;
     C3D_Mtx scrolled = mBottomProjection;
     Mtx_Translate(&scrolled, 0.0f, scroll, 0.0f, true);
     bool inScroll = false;
@@ -1823,6 +1841,10 @@ void C3DRenderer::Impl::DrawHud()
         if (C3D_GetCmdBufUsage() > 0.97f)
         {
             break;
+        }
+        if (map != (b.group == PortHudScreen::kMap))
+        {
+            continue;
         }
         if (b.scroll != inScroll)
         {
@@ -2153,6 +2175,8 @@ bool C3DRenderer::Init(Loader, const char** ppError)
     memcpy(p->mBriefRules, kBriefRules, sizeof(kBriefRules));
     memcpy(p->mGroups, kHudGroups, sizeof(kHudGroups));
     p->mGroups[PortHudScreen::kBrief].rules = p->mBriefRules;
+    p->mMinimapRule = kMinimapRules[0];
+    p->mGroups[PortHudScreen::kMinimap].rules = &p->mMinimapRule;
     if (p->mMinimap == kMinimapOff)
     {
         p->mPanels[HudTheme::kBrief].x1 = kBriefRightNoMinimap;
@@ -2271,7 +2295,6 @@ void C3DRenderer::Shutdown()
         threadFree(p->mWorker);
     }
     HudTheme::Shutdown(*this);
-    Minimap::Shutdown(*this);
     FpsOverlay::Shutdown(*this);
     FreeTexture(p->mSurface);
     p->mSurface = 0;
@@ -2819,7 +2842,23 @@ void C3DRenderer::Impl::DrawGame(const RVertex* pVerts, s32 count, RTexture* pTe
     {
         state = (state & ~RS_FILTER_LINEAR) | C3DRenderer::kStateNearest;
     }
-    Append(pVerts, count, pTex, (state & kBatchStateMask) | noMip, exact ? 0.0f : kPixelOffset, pRule ? pRule->slot : mClip, pRule, fan);
+    ScreenRect scissor = mClip;
+    if (pRule)
+    {
+        // The rule's slot, and for the port's own groups their clip too.
+        const ScreenRect& a = pRule->slot;
+        const ScreenRect& b = mHudClip;
+        const bool own = pRule->panel == HudTheme::kPartCount;
+        scissor.x0 = own && b.x0 > a.x0 ? b.x0 : a.x0;
+        scissor.y0 = own && b.y0 > a.y0 ? b.y0 : a.y0;
+        scissor.x1 = own && b.x1 < a.x1 ? b.x1 : a.x1;
+        scissor.y1 = own && b.y1 < a.y1 ? b.y1 : a.y1;
+        if (scissor.x0 >= scissor.x1 || scissor.y0 >= scissor.y1)
+        {
+            return;
+        }
+    }
+    Append(pVerts, count, pTex, (state & kBatchStateMask) | noMip, exact ? 0.0f : kPixelOffset, scissor, pRule, fan);
 }
 
 void C3DRenderer::DrawTriangles(const RVertex* pVerts, s32 count, RTexture* pTex, u32 state)
@@ -2858,6 +2897,13 @@ void C3DRenderer::SetClipRect(f32 left, f32 top, f32 right, f32 bottom)
     {
         return;
     }
+    if (p->mHudGroup)
+    {
+        // The port's groups on the bottom screen: its pixels, right and bottom excluded.
+        const f32 kMax = 4096.0f;
+        p->mHudClip = {Round(fmaxf(left, 0.0f)), Round(fmaxf(top, 0.0f)), Round(fminf(right, kMax)), Round(fminf(bottom, kMax))};
+        return;
+    }
     // Right and bottom are inclusive: the game passes its window size minus one.
     ScreenRect r = p->ToScreen(left, top, right + 1.0f, bottom + 1.0f);
     const ScreenRect& l = p->mLogicalRect;
@@ -2875,10 +2921,48 @@ bool C3DRenderer::SetHudGroup(s32 group)
     {
         return false;
     }
-    const bool hud = group > PortHudScreen::kWorld && group < PortHudScreen::kGroupCount;
+    const bool hud = group > PortHudScreen::kWorld && group < PortHudScreen::kGroupCount &&
+                     (group != PortHudScreen::kMinimap || p->mMinimap != kMinimapOff);
     p->EndKeep();
     p->mHudGroup = hud ? &p->mGroups[group] : 0;
+    p->mHudClip = kMapPlace;
+    if (group == PortHudScreen::kMinimap && hud)
+    {
+        p->mMinimapRule.slot = p->mMinimap == kMinimapWide && !p->mBriefShown ? kMinimapWidePlace : kMinimapPlace;
+    }
+    p->mMapDrawn |= group == PortHudScreen::kMap && hud;
     return hud;
+}
+
+bool C3DRenderer::HudScreenPlace(s32 group, f32* pRect)
+{
+    Impl* p = mImpl;
+    if (!p || !p->mBottom || (group != PortHudScreen::kMinimap && group != PortHudScreen::kMap) ||
+        (group == PortHudScreen::kMinimap && p->mMinimap == kMinimapOff))
+    {
+        return false;
+    }
+    const ScreenRect r = group == PortHudScreen::kMap ? kMapPlace
+                         : p->mMinimap == kMinimapWide && !p->mBriefShown ? kMinimapWidePlace
+                                                                           : kMinimapPlace;
+    pRect[0] = (f32)r.x0;
+    pRect[1] = (f32)r.y0;
+    pRect[2] = (f32)r.x1;
+    pRect[3] = (f32)r.y1;
+    return true;
+}
+
+bool C3DRenderer::HudScreenPointer(f32* pX, f32* pY)
+{
+    if (!mImpl || !mImpl->mBottom)
+    {
+        return false;
+    }
+    touchPosition t;
+    hidTouchRead(&t);
+    *pX = (f32)t.px;
+    *pY = (f32)t.py;
+    return t.px || t.py;
 }
 
 bool C3DRenderer::KeepHudGroup(u32 key)

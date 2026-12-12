@@ -13,6 +13,7 @@
 #include "ScriptManager.hpp"
 #include "enums.hpp"
 #include "explored.hpp"
+#include "hud_screen.hpp"
 #include "player_looks.hpp"
 #include "gtx_0x106C.hpp"
 #include "settings.hpp"
@@ -23,6 +24,7 @@
 #endif
 #include <math.h>
 #include <string.h>
+#include <vector>
 #endif
 
 namespace PortMinimap
@@ -45,30 +47,82 @@ struct Skin
     // player or else green. Their top left in the frame; kNumSlots for none.
     Slot mGangLamp, mHostileLamp;
     f32 mGangLampAt[2], mHostileLampAt[2];
+    // A plain column of the frame and glass, repeated to draw them wider than they are; 0 for a skin kept to its shape.
+    f32 mStretchX;
 };
 // In the order of the setting's names (settings.cpp kMinimapSkins).
 const Skin kSkins[] = {
     // J, the police scanner (tools/designs.py police_scanner2 at 100x100).
-    {kScannerFrameSlot, kScannerGlassSlot, 100.0f, 100.0f, 13.0f, false, kScannerLampGangSlot, kScannerLampHostileSlot,
-     {40.0f, 2.0f}, {89.0f, 4.0f}},
+    // Its own glass gives way to the old monitor's (minimap_look.cpp).
+    {kScannerFrameSlot, kNumSlots, 100.0f, 100.0f, 13.0f, false, kScannerLampGangSlot, kScannerLampHostileSlot,
+     {40.0f, 2.0f}, {89.0f, 4.0f}, 77.0f},
     // K, a plain black round radar after GTA3's (tools/designs.py radar_ring at 88x88).
-    {kRadarFrameSlot, kNumSlots, 88.0f, 88.0f, 3.0f, true, kNumSlots, kNumSlots, {0, 0}, {0, 0}},
+    {kRadarFrameSlot, kNumSlots, 88.0f, 88.0f, 3.0f, true, kNumSlots, kNumSlots, {0, 0}, {0, 0}, 0.0f},
 };
 const f32 kMargin = 6.0f;
 const f32 kGangIconSize = 8.0f;
 // A gang that hates the player: its respect at most this.
 const s32 kHostileRespect = -20;
 
-// Blocks across the map: closer on foot, further out as the camera rises with speed (its height 0 to 14).
-const f32 kMinBlocksAcross = 22.0f;
-const f32 kMaxBlocksAcross = 36.0f;
-const f32 kBlocksPerCameraHeight = 1.0f;
+// Blocks across the map: as many on foot, more in the same ratio as the game's view widens when its camera rises
+// with speed.
+const f32 kMinBlocksAcross = 24.0f;
+const f32 kMaxBlocksAcross = 48.0f;
+const f32 kRestHeight = 7.0f;
 
-f32 BlocksAcross()
+f32 BlocksAcross(const Sprite* pSprite)
 {
-    return fminf(fmaxf(kMinBlocksAcross + kBlocksPerCameraHeight * ToF(gViewCamera->mCurPos.mZ), kMinBlocksAcross), kMaxBlocksAcross);
+    // The game's view is as wide as the camera's height above the player plus 8 (Camera::IsSpriteInView), 7 at rest.
+    const f32 height = ToF(gViewCamera->mCurPos.mZ) - ToF(pSprite->mZpos) + 8.0f;
+    return fminf(fmaxf(kMinBlocksAcross * height / kRestHeight, kMinBlocksAcross), kMaxBlocksAcross);
 }
 
+
+// A frame's see-through gaps (frame J's vents and the strip beside them) filled with its dark brown, once, so the game
+// no longer shows through: texels outside the map's hole (inset texels at 1x) with the frame on both sides of them in
+// their row or in their column. Rounded corners keep their outside.
+void SealFrame(Slot slot, f32 inset)
+{
+    static bool sSealed[kNumSlots];
+    if (sSealed[slot])
+    {
+        return;
+    }
+    sSealed[slot] = true;
+    for (s32 s = 0; s < 2; s++)
+    {
+        Picture& p = sPictures[slot][s];
+        const s32 w = p.mWidth, h = p.mHeight, hole = static_cast<s32>(inset * (s + 1) + 0.5f);
+        const auto solid = [&](s32 x, s32 y) { return (p.mPixels[static_cast<size_t>(y) * w + x] >> 24) >= 128; };
+        std::vector<s32> rowFirst(h, w), rowLast(h, -1), colFirst(w, h), colLast(w, -1);
+        for (s32 y = 0; y < h; y++)
+        {
+            for (s32 x = 0; x < w; x++)
+            {
+                if (solid(x, y))
+                {
+                    rowFirst[y] = rowFirst[y] < x ? rowFirst[y] : x;
+                    rowLast[y] = x;
+                    colFirst[x] = colFirst[x] < y ? colFirst[x] : y;
+                    colLast[x] = y;
+                }
+            }
+        }
+        for (s32 y = 0; y < h; y++)
+        {
+            for (s32 x = 0; x < w; x++)
+            {
+                const bool inHole = x >= hole && x < w - hole && y >= hole && y < h - hole;
+                const bool enclosed = (x > rowFirst[y] && x < rowLast[y]) || (y > colFirst[x] && y < colLast[x]);
+                if (!inHole && enclosed && !solid(x, y))
+                {
+                    p.mPixels[static_cast<size_t>(y) * w + x] = Rgba(0.1f, 0.07f, 0.05f, 1.0f);
+                }
+            }
+        }
+        p.mVersion++;
+    }
+}
 
 // Pins up to this many times the map's half size away show at its edge.
 const f32 kPinLeadOut = 2.0f;
@@ -158,7 +212,7 @@ void DrawTurfs(const View& v)
 
 // The skin's lamps while the player is in a gang's territory (Player::get_gang_curr_location), as the respect meters
 // show that gang: lit in its colour at full brightness, and red while it hates the player, else green.
-void DrawLamps(const View& v, const Skin& skin, f32 frameLeft, f32 frameTop)
+void DrawLamps(const View& v, const Skin& skin, f32 frameLeft, f32 frameTop, f32 width)
 {
     const Player* pPlayer = gGame_0x40 ? gGame_0x40->mLocalPlayer : NULL;
     const Gang* pGang = pPlayer ? pPlayer->get_gang_curr_location() : NULL;
@@ -182,9 +236,49 @@ void DrawLamps(const View& v, const Skin& skin, f32 frameLeft, f32 frameTop)
     {
         const Picture& p = sPictures[lamp.mSlot][v.mScale];
         const f32 k = TexelSize(v);
-        DrawIcon(v, lamp.mSlot, frameLeft + lamp.mAt[0] * v.mUi + p.mWidth * k / 2, frameTop + lamp.mAt[1] * v.mUi + p.mHeight * k / 2,
-                 lamp.mRgba);
+        const f32 x = lamp.mAt[0] + (skin.mStretchX && lamp.mAt[0] > skin.mStretchX ? width - skin.mW : 0.0f);
+        DrawIcon(v, lamp.mSlot, frameLeft + x * v.mUi + p.mWidth * k / 2, frameTop + lamp.mAt[1] * v.mUi + p.mHeight * k / 2, lamp.mRgba);
     }
+}
+// The skin's frame or glass, width HUD pixels wide from (left, top): its column at mStretchX repeated where wider.
+void DrawFrame(const View& v, const Skin& skin, Slot slot, f32 left, f32 top, f32 width)
+{
+    const Picture& p = sPictures[slot][v.mScale];
+    if (!p.mWidth)
+    {
+        return;
+    }
+    if (width <= skin.mW)
+    {
+        DrawIcon(v, slot, left + skin.mW / 2 * v.mUi, top + skin.mH / 2 * v.mUi, Rgba(1, 1, 1, v.mAlpha));
+        return;
+    }
+    const f32 bottom = top + skin.mH * v.mUi, extra = (width - skin.mW) * v.mUi;
+    const f32 cut = skin.mStretchX * v.mUi, cutU = skin.mStretchX / skin.mW, colU = (floorf(skin.mStretchX * p.mWidth / skin.mW) + 0.5f) / p.mWidth;
+    // Left of the column, the column stretched, and the rest moved right.
+    const f32 parts[3][4] = {{left, left + cut, 0.0f, cutU},
+                             {left + cut, left + cut + extra, colU, colU},
+                             {left + cut + extra, left + width * v.mUi, cutU, 1.0f}};
+    const u32 white = Rgba(1, 1, 1, v.mAlpha);
+    f32 xyuv[3 * 24];
+    u32 colours[3 * 6];
+    s32 n = 0;
+    for (const auto& q : parts)
+    {
+        if (q[1] <= q[0])
+        {
+            continue;
+        }
+        const f32 quad[24] = {q[0], top, q[2], 0, q[1], top, q[3], 0, q[1], bottom, q[3], 1,
+                              q[0], top, q[2], 0, q[1], bottom, q[3], 1, q[0], bottom, q[2], 1};
+        memcpy(&xyuv[n * 4], quad, sizeof(quad));
+        for (s32 i = 0; i < 6; i++)
+        {
+            colours[n + i] = white;
+        }
+        n += 6;
+    }
+    DrawPicture(slot, v.mScale, xyuv, colours, n);
 }
 } // namespace
 
@@ -266,8 +360,10 @@ bool ToScreen(const View& v, f32 wx, f32 wy, f32 inset, f32 maxOut, f32* pX, f32
         return false;
     }
     const f32 k = out > 1.0f ? 1.0f / out : 1.0f;
-    *pX = v.mCentreX + dx * k;
-    *pY = v.mCentreY + dy * k;
+    f32 lx = dx * k, ly = dy * k;
+    Lens(v, &lx, &ly);
+    *pX = v.mCentreX + lx;
+    *pY = v.mCentreY + ly;
     return true;
 }
 
@@ -522,7 +618,10 @@ void Draw()
     {
         return;
     }
-    const Sprite* pSprite = PortSettings::Minimap() && gViewCamera ? ReadySprite() : NULL;
+    // A HUD screen of its own gives it a place, there whatever MINIMAP says.
+    f32 place[4];
+    const bool placed = PortHudScreen::Place(PortHudScreen::kMinimap, place);
+    const Sprite* pSprite = (placed || PortSettings::Minimap()) && gViewCamera ? ReadySprite() : NULL;
     if (!pSprite)
     {
         return;
@@ -540,22 +639,36 @@ void Draw()
         ui = fminf(ui, (PortTouch::LeftStickTop() - ToF(UI_Y(Fix16(0))) - 92 * hud) / (skin.mH + 2 * kMargin));
     }
 #endif
+    f32 width = skin.mW;
+    f32 frameLeft = 0, frameTop = 0;
+    // In its place on a HUD screen: as tall as that, as wide where the skin stretches, else centred.
+    if (placed)
+    {
+        const f32 placeW = place[2] - place[0], placeH = place[3] - place[1];
+        ui = skin.mStretchX ? placeH / skin.mH : fminf(placeW / skin.mW, placeH / skin.mH);
+        width = skin.mStretchX ? fmaxf(placeW / ui, skin.mW) : skin.mW;
+        frameLeft = place[0] + (placeW - width * ui) / 2;
+        frameTop = place[1] + (placeH - skin.mH * ui) / 2;
+    }
     View v = IconView(ui);
     v.mRound = skin.mRound;
-    const f32 frameLeft = ToF(UI_X(Fix16(0))) + kMargin * v.mUi;
-    const f32 frameTop = top ? ToF(UI_Y(Fix16(0))) + 92 * hud + kMargin * v.mUi : ToF(UI_Y(Fix16(480))) - (kMargin + skin.mH) * v.mUi;
+    if (!placed)
+    {
+        frameLeft = ToF(UI_X(Fix16(0))) + kMargin * v.mUi;
+        frameTop = top ? ToF(UI_Y(Fix16(0))) + 92 * hud + kMargin * v.mUi : ToF(UI_Y(Fix16(480))) - (kMargin + skin.mH) * v.mUi;
+    }
     sMinimapRect[0] = frameLeft, sMinimapRect[1] = frameTop;
-    sMinimapRect[2] = frameLeft + skin.mW * v.mUi, sMinimapRect[3] = frameTop + skin.mH * v.mUi;
+    sMinimapRect[2] = frameLeft + width * v.mUi, sMinimapRect[3] = frameTop + skin.mH * v.mUi;
     sMinimapDrawn = true;
     v.mHole[0] = frameLeft + skin.mInset * v.mUi;
     v.mHole[1] = frameTop + skin.mInset * v.mUi;
-    v.mHole[2] = frameLeft + (skin.mW - skin.mInset) * v.mUi;
+    v.mHole[2] = frameLeft + (width - skin.mInset) * v.mUi;
     v.mHole[3] = frameTop + (skin.mH - skin.mInset) * v.mUi;
     v.mCentreX = (v.mHole[0] + v.mHole[2]) / 2;
     v.mCentreY = (v.mHole[1] + v.mHole[3]) / 2;
     v.mPlayerX = ToF(pSprite->mXy.x);
     v.mPlayerY = ToF(pSprite->mXy.y);
-    v.mPixelsPerBlock = (v.mHole[2] - v.mHole[0]) / BlocksAcross();
+    v.mPixelsPerBlock = fminf(v.mHole[2] - v.mHole[0], v.mHole[3] - v.mHole[1]) / BlocksAcross(pSprite);
     // A brief's face (from x 8 of the layout, which is centred) and text reach this corner on narrower screens: faded
     // while one shows there.
     f32 briefLeft;
@@ -563,21 +676,31 @@ void Draw()
         PortUiCentred centred;
         briefLeft = ToF(UI_X(Fix16(8)));
     }
-    v.mAlpha = !top && gHud_2B00->mBrief.mCurrBriefs && frameLeft + skin.mW * v.mUi > briefLeft ? 0.3f : 1.0f;
+    v.mAlpha = !top && !placed && gHud_2B00->mBrief.mCurrBriefs && frameLeft + width * v.mUi > briefLeft ? 0.3f : 1.0f;
 
-    port_ClipMinimap(v.mHole);
-    DrawMap(v, false);
+    v.mLens = ScreenLens();
+    if (!skin.mRound)
+    {
+        ReadyGlass(skin.mFrame, skin.mInset);
+    }
+    // The map a little past the hole, under the frame: no gap where the frame's edge falls between pixels.
+    v.mBleed = v.mRound ? 0.0f : v.mUi;
+    const f32 clip[4] = {v.mHole[0] - v.mBleed, v.mHole[1] - v.mBleed, v.mHole[2] + v.mBleed, v.mHole[3] + v.mBleed};
+    port_ClipMinimap(clip);
+    DrawScreenMap(v);
+    DrawThreats(v);
     DrawMarkers(v, ToF(pSprite->mZpos), false);
     DrawPlayer(v, pSprite, v.mCentreX, v.mCentreY);
+    DrawTurfs(v);
+    DrawScreenOver(v);
     port_ClipMinimap(NULL);
-    const f32 frameX = frameLeft + skin.mW / 2 * v.mUi, frameY = frameTop + skin.mH / 2 * v.mUi;
     if (skin.mGlass != kNumSlots)
     {
-        DrawIcon(v, skin.mGlass, frameX, frameY, Rgba(1, 1, 1, v.mAlpha));
+        DrawFrame(v, skin, skin.mGlass, frameLeft, frameTop, width);
     }
-    DrawIcon(v, skin.mFrame, frameX, frameY, Rgba(1, 1, 1, v.mAlpha));
-    DrawLamps(v, skin, frameLeft, frameTop);
-    DrawTurfs(v);
+    SealFrame(skin.mFrame, skin.mInset);
+    DrawFrame(v, skin, skin.mFrame, frameLeft, frameTop, width);
+    DrawLamps(v, skin, frameLeft, frameTop, width);
     sHidesArrows = PortSettings::MinimapOnly();
 #endif
 }
@@ -595,7 +718,7 @@ void MarkExplored()
     const Sprite* pSprite = gViewCamera && !IsNetworkGame() ? PlayerSprite() : NULL;
     if (pSprite)
     {
-        PortExplored::Mark(ToF(pSprite->mXy.x), ToF(pSprite->mXy.y), BlocksAcross());
+        PortExplored::Mark(ToF(pSprite->mXy.x), ToF(pSprite->mXy.y), BlocksAcross(pSprite));
     }
 #endif
 }
@@ -605,6 +728,7 @@ void Update()
 #if defined(GTA2_PORT_SDL)
     MarkExplored();
     Step();
+    StepScreen();
     Hud_Arrow& arrow = *WaypointArrow();
     Player* pPlayer = gGame_0x40 ? gGame_0x40->mLocalPlayer : NULL;
     if (!sWaypoint || !pPlayer || IsNetworkGame())

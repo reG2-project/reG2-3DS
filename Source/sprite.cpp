@@ -29,7 +29,8 @@
 #include "winmain.hpp" // for gLighting
 #include "block_face.hpp"
 #if defined(GTA2_PORT)
-// Port: SHADOWS SOFT, the day and night cycle, TWIN STICK's strafe legs and HEAT HAZE's flames.
+// Port: SHADOWS SOFT, the day and night cycle, TWIN STICK's strafe legs, HEAT HAZE's flames and BLOOD EFFECTS.
+#include "../port/src/blood_effects.hpp"
 #include "../port/src/heat_haze.hpp"
 #include "../port/src/shadows.hpp"
 #include "Object_3C_Pool.hpp"
@@ -615,6 +616,14 @@ void Sprite::CopyCollisionShapeToVisual(void)
 MATCH_FUNC(0x59e300)
 void Sprite::CopyVisualShapeToCollision()
 {
+#if defined(GTA2_PORT)
+    // The visual shape comes from drawing in the original; net games run sprites never drawn (server, off-screen)
+    EnsureVisualShape();
+    if (!mpVisualShape)
+    {
+        return;
+    }
+#endif
     memcpy(mpCollisionShape, mpVisualShape, sizeof(SpriteShape));
 }
 
@@ -1302,6 +1311,15 @@ void Sprite::Draw()
     pgbh_DrawQuad(Sprite::ComputeDrawFlags(), pTexture, gSpriteVerts, 255);
 #if defined(GTA2_PORT)
     PortHeatHaze::HeatSprite(NULL);
+    // Port: BLOOD EFFECTS, on the car's paint, under its lights; a ped's bloody footprints.
+    if (pCar)
+    {
+        PortBloodEffects::Draw(this);
+    }
+    else
+    {
+        PortBloodEffects::Feet(this);
+    }
 #endif
 
 #if defined(GTA2_PORT)

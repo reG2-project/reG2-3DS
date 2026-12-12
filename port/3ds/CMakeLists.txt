@@ -57,17 +57,6 @@ add_custom_command(OUTPUT ${map_shbin}.o
     COMMAND sh -c "${DEVKITPRO}/tools/bin/bin2s -a 4 ${map_shbin} | ${DEVKITARM}/bin/arm-none-eabi-as -o ${map_shbin}.o"
     DEPENDS ${CMAKE_CURRENT_LIST_DIR}/map_cache.v.pica VERBATIM)
 
-# The minimap's frame and markers (port/docs/minimap/assets, original art) as C arrays.
-set(minimap_assets ${PORT}/docs/minimap/assets)
-set(minimap_png Frame=${minimap_assets}/frames/J_police_scanner/frame_1x.png
-    LampGang=${minimap_assets}/frames/J_police_scanner/lamp_gang_1x.png
-    LampHostile=${minimap_assets}/frames/J_police_scanner/lamp_hostile_1x.png
-    Arrow=${PORT}/resources/minimap/player_arrow_1x.png)
-string(REGEX REPLACE "[A-Za-z]+=" "" minimap_png_files "${minimap_png}")
-add_custom_command(OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/minimap_assets.h
-    COMMAND python3 ${CMAKE_CURRENT_LIST_DIR}/embed_png.py ${CMAKE_CURRENT_BINARY_DIR}/minimap_assets.h ${minimap_png}
-    DEPENDS ${CMAKE_CURRENT_LIST_DIR}/embed_png.py ${minimap_png_files} VERBATIM)
-
 # The Bink 1 decoder for the movies, as in port/CMakeLists.txt; objects, as devkitARM's ar indexes no LTO bitcode.
 file(GLOB libbink_src ${PORT}/3rdParty/libbink/*.c)
 add_library(bink OBJECT ${libbink_src})
@@ -75,7 +64,7 @@ set_target_properties(bink PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED ON)
 target_compile_options(bink PRIVATE -w)
 
 add_executable(gta2 ${lib_src} ${ROOT}/test.cpp ${ROOT}/StdAfx.cpp
-    ${port_src} ${ctr_src} ${shbin}.o ${map_shbin}.o ${CMAKE_CURRENT_BINARY_DIR}/minimap_assets.h)
+    ${port_src} ${ctr_src} ${shbin}.o ${map_shbin}.o)
 set_target_properties(gta2 PROPERTIES SUFFIX .elf)
 # The git commit for the log (port/src/build_id.cpp), looked up at every build; GTA2_COMMIT where git can't see the tree.
 set(GTA2_COMMIT "$ENV{GTA2_COMMIT}" CACHE STRING "The git commit when git can't find it")

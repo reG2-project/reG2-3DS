@@ -8,6 +8,8 @@
 // Port: VIBRATION for the player's crashes (ApplyImpactDamage). The 3DS has no rumble.
 #include "../port/src/rumble.hpp"
 #endif
+// Port: BLOOD EFFECTS, washed off with the damage (RepairDamage).
+#include "../port/src/blood_effects.hpp"
 #else
 #define PORT_PROF(part)
 #define PORT_PROF_AS(expr)
@@ -3574,6 +3576,10 @@ void Car::RepairDamage()
 
     mAttachments.CleanupSpriteList();
     ResetEngineStatus();
+#if defined(GTA2_PORT)
+    // Port: BLOOD EFFECTS, a repaired car (a respray, a script) is clean too.
+    PortBloodEffects::Clean(this);
+#endif
 }
 
 MATCH_FUNC(0x43d690)
@@ -3786,6 +3792,14 @@ void Car::StopMovement()
 MATCH_FUNC(0x43dc00)
 bool Car::IsSpriteShrunk() const
 {
+#if defined(GTA2_PORT)
+    // The visual shape comes from drawing in the original; net games run cars never drawn (server, off-screen)
+    mCarSprite->EnsureVisualShape();
+    if (!mCarSprite->mpVisualShape)
+    {
+        return false;
+    }
+#endif
     car_info* pInfo = gGtx_0x106C->get_car_info_5AA3B0(mCarInfoIdx);
     if (IsMaxDamage())
     {
