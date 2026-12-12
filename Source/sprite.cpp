@@ -616,6 +616,14 @@ void Sprite::CopyCollisionShapeToVisual(void)
 MATCH_FUNC(0x59e300)
 void Sprite::CopyVisualShapeToCollision()
 {
+#if defined(GTA2_PORT)
+    // The visual shape comes from drawing in the original; net games run sprites never drawn (server, off-screen)
+    EnsureVisualShape();
+    if (!mpVisualShape)
+    {
+        return;
+    }
+#endif
     memcpy(mpCollisionShape, mpVisualShape, sizeof(SpriteShape));
 }
 

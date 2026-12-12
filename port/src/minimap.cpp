@@ -248,6 +248,11 @@ void DrawFrame(const View& v, const Skin& skin, Slot slot, f32 left, f32 top, f3
     {
         return;
     }
+    if (width <= skin.mW)
+    {
+        DrawIcon(v, slot, left + skin.mW / 2 * v.mUi, top + skin.mH / 2 * v.mUi, Rgba(1, 1, 1, v.mAlpha));
+        return;
+    }
     const f32 bottom = top + skin.mH * v.mUi, extra = (width - skin.mW) * v.mUi;
     const f32 cut = skin.mStretchX * v.mUi, cutU = skin.mStretchX / skin.mW, colU = (floorf(skin.mStretchX * p.mWidth / skin.mW) + 0.5f) / p.mWidth;
     // Left of the column, the column stretched, and the rest moved right.

@@ -3792,6 +3792,14 @@ void Car::StopMovement()
 MATCH_FUNC(0x43dc00)
 bool Car::IsSpriteShrunk() const
 {
+#if defined(GTA2_PORT)
+    // The visual shape comes from drawing in the original; net games run cars never drawn (server, off-screen)
+    mCarSprite->EnsureVisualShape();
+    if (!mCarSprite->mpVisualShape)
+    {
+        return false;
+    }
+#endif
     car_info* pInfo = gGtx_0x106C->get_car_info_5AA3B0(mCarInfoIdx);
     if (IsMaxDamage())
     {

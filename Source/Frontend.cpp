@@ -942,6 +942,18 @@ s32 Frontend::Run()
             mUpdatesSinceRender = 0;
             return result;
         }
+#if defined(GTA2_PORT) && !defined(__EMSCRIPTEN__)
+        // Port: the original polls the clock until the next update is due, a whole core's work in every menu; this
+        // sleeps until then, as the game's frame loop does. A browser's loop yields by itself (port_WebYield).
+        else
+        {
+            const s32 wait_ms = static_cast<s32>(static_cast<u32>(mNextFrameTime) - Time);
+            if (wait_ms > 1)
+            {
+                Sleep(wait_ms - 1);
+            }
+        }
+#endif
         return mWinmainNextState;
     }
 }

@@ -2709,6 +2709,14 @@ s32 __stdcall GameWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lp
                         }
                     }
                 }
+#if defined(GTA2_PORT) && !defined(__EMSCRIPTEN__)
+                // Port: minimised, quitting or waiting for a video mode reset, nothing happens before the next message;
+                // the original polls for it without a pause, a whole core's work.
+                else
+                {
+                    WaitMessage();
+                }
+#endif
             }
         }
 

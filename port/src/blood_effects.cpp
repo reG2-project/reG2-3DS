@@ -218,7 +218,7 @@ BloodPool sPools[kMaxPools];
 s32 sNextPool;
 Mark sMarks[kMaxMarks];
 s32 sNextMark;
-// The layers that marks, prints or stains were ever laid on, a bit each.
+// The layers with marks, prints or stains still to draw, a bit each.
 u32 sLayersUsed;
 
 // The map's layer whose sprites a point at z is drawn with (a sprite at z is in the pass of z's whole part).
@@ -778,6 +778,8 @@ void DrawGround()
     }
     const f64 now = PortFrameLoop::WorldSeconds();
     const Camera* pCam = gViewCamera;
+    // Whether an entry on this layer is still to be drawn, now or later: else the layer is left out until one is laid.
+    bool live = false;
     const View view = {pCam->mScreenScale.x.ToFloat(),
                        pCam->mCurPos.mX.ToFloat(),
                        pCam->mCurPos.mY.ToFloat(),
@@ -802,6 +804,7 @@ void DrawGround()
         const f64 age = now - m.mBorn;
         const s32 dry = age < kMarkSeconds ? 0 : static_cast<s32>((age - kMarkSeconds) / kDrySeconds) + 1;
         const s32 frame = m.mFrame + dry;
+        live = live || frame <= 3 || age < 0.0;
         if (frame != 1 + n / kMaxMarks || age < 0.0)
         {
             continue;
@@ -865,6 +868,7 @@ void DrawGround()
         const s32 dry = age < kMarkSeconds ? 0 : static_cast<s32>((age - kMarkSeconds) / kDrySeconds) + 1;
         // Out of 16, the texels kept: from 12 down to 4 along the steps, 4 fewer each time it dries.
         const s32 keep = 12 - 8 * pr.mStep / (kPrintSteps - 1) - 4 * dry;
+        live = live || keep > 0 || age < 0.0;
         if (age < 0.0 || keep <= 0)
         {
             continue;
@@ -918,6 +922,7 @@ void DrawGround()
         const s32 dry = age < kMarkSeconds ? 0 : static_cast<s32>((age - kMarkSeconds) / kDrySeconds) + 1;
         // Out of 16, the texels kept.
         const s32 keep = 8 - 2 * dry;
+        live = live || keep > 0 || age < 0.0;
         if (age < 0.0 || keep <= 0)
         {
             continue;
@@ -958,6 +963,10 @@ void DrawGround()
                 pgbh_DrawQuad(gLightingDrawFlag | 0x80u, pPoolTexture, verts, 255);
             }
         }
+    }
+    if (!live)
+    {
+        sLayersUsed &= ~(1u << layer);
     }
 }
 
