@@ -1554,6 +1554,16 @@ s32 port_HudScreenWidth()
     return gRenderer ? gRenderer->HudScreenWidth() : 0;
 }
 
+bool port_HudScreenPlace(s32 group, f32* pRect)
+{
+    return gRenderer && gRenderer->HudScreenPlace(group, pRect);
+}
+
+bool port_HudScreenPointer(f32* pX, f32* pY)
+{
+    return gRenderer && gRenderer->HudScreenPointer(pX, pY);
+}
+
 // TWIN STICK's reticle (port/src/twin_stick.cpp): an aged bronze ring round a red lamp, shaded as the HUD's sprites
 // (lit from the top left), size pixels wide at (x, y).
 void port_DrawReticle(f32 x, f32 y, f32 size, f32 alpha)
@@ -1692,18 +1702,27 @@ void port_FreePictures()
     }
 }
 
-// Triangles as port_DrawPicture's, of a minimap texture uploaded again when its version changes.
+static bool gMinimapAdd;
+
+// Triangles as port_DrawPicture's, of a minimap texture uploaded again when its version changes; none for count 0,
+// which only uploads it.
 void port_DrawMinimap(s32 slot, s32 width, s32 height, const u32* pRgba, u32 version, const f32* pXyuv, const u32* pColours, s32 count)
 {
-    if (!gRenderer || slot >= kNumMinimapTextures || count <= 0)
+    if (!gRenderer || slot >= kNumMinimapTextures || count < 0 || (count == 0 && slot < 0))
     {
         return;
     }
     RTexture* pTex = slot >= 0 ? Picture(kNumPictures + slot, width, height, pRgba, version) : NULL;
-    if (slot < 0 || pTex)
+    if (count > 0 && (slot < 0 || pTex))
     {
-        DrawXyuv(pTex, RS_BLEND_ALPHA | RS_FILTER_LINEAR, pXyuv, pColours, count);
+        DrawXyuv(pTex, (gMinimapAdd ? RS_BLEND_ADD : RS_BLEND_ALPHA) | RS_FILTER_LINEAR, pXyuv, pColours, count);
     }
+}
+
+// What the minimap draws next adds to the screen (glows) instead of covering it.
+void port_AddMinimap(bool add)
+{
+    gMinimapAdd = add;
 }
 
 // What the minimap draws next is clipped to that rectangle (left, top, right, bottom), or with NULL not at all.
@@ -1725,7 +1744,7 @@ void port_ClipMinimap(const f32* pRect)
 namespace
 {
 // The port's particle textures (port/src/fire_smoke.cpp), by slot.
-const s32 kNumParticleTextures = 2;
+const s32 kNumParticleTextures = 3;
 RTexture* gParticleTextures[kNumParticleTextures];
 u32 gParticleVersions[kNumParticleTextures];
 IRenderer* gParticleTexturesOwner;

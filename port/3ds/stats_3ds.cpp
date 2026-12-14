@@ -161,6 +161,12 @@ u64 Stats3DS_WaitTicks()
     return sWaitTicks;
 }
 
+double port_ClockSpeed();
+unsigned long long port_WaitNs()
+{
+    return (unsigned long long)(sWaitTicks * 1e9 / SYSCLOCK_ARM11 * port_ClockSpeed());
+}
+
 // Linked in place of svcSleepThread (--wrap). libctru's threads have a Thread, the main thread none.
 extern "C" void __real_svcSleepThread(s64 ns);
 extern "C" void __wrap_svcSleepThread(s64 ns)

@@ -525,6 +525,7 @@ BOOL WINAPI DestroyWindow(HWND h);
 LRESULT WINAPI DefWindowProcA(HWND h, UINT msg, WPARAM wParam, LPARAM lParam);
 LRESULT WINAPI CallWindowProcA(WNDPROC proc, HWND h, UINT msg, WPARAM wParam, LPARAM lParam);
 BOOL WINAPI PeekMessageA(MSG* pMsg, HWND h, UINT filterMin, UINT filterMax, UINT flags);
+BOOL WINAPI WaitMessage();
 BOOL WINAPI TranslateMessage(const MSG* pMsg);
 LRESULT WINAPI DispatchMessageA(const MSG* pMsg);
 BOOL WINAPI PostMessageA(HWND h, UINT msg, WPARAM wParam, LPARAM lParam);

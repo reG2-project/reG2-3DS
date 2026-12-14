@@ -13,7 +13,7 @@ COLOURS = 48
 
 
 def nine_slice(frame, n, w, h, tab=True):
-    """The frame drawn at w x h as port/3ds/minimap.cpp's DrawFrame draws it."""
+    """The frame drawn at w x h as a 9-slice (README's device frames)."""
     out = Image.new('RGBA', (w, h), (0, 0, 0, 0))
     W, H = frame.size
     cap, rx, rib = n['cap'], n['rib_x'], n['rib']

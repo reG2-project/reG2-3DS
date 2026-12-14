@@ -29,6 +29,10 @@ EXTERN_GLOBAL(SoundObject, snd1);
 bool port_TakeMouse(float* pX, float* pY, int* pLeft, int* pRight, int* pWheel);
 #endif
 
+#if defined(__3DS__)
+unsigned port_SaveWrites();
+#endif
+
 namespace PortOptionsMenu
 {
 namespace
@@ -714,6 +718,24 @@ s32 ListSaves(Frontend* pFrontend, PortSaves::Entry* pEntries, bool* pCities)
         pCities[city] = city < (pFrontend ? pFrontend->mNumMainStages : sNumCities) &&
             stats.mPlyrStageStats[city][0].mIsStageUnlocked && FreeLoader::CheckCityInstalled(city);
     }
+#if defined(__3DS__)
+    // The pause menu's list kept until a save is written: a look at each save takes about a frame on the SD card.
+    static PortSaves::Entry sEntries[PortSaves::kMaxSaves];
+    static s32 sCount = -1;
+    static unsigned sWrites;
+    static u8 sSlot;
+    if (!pFrontend)
+    {
+        if (sCount < 0 || sWrites != port_SaveWrites() || sSlot != gGameSession.GetPlySlotIdx())
+        {
+            sCount = PortSaves::List(gGameSession.GetPlySlotIdx(), IsListingLevel, sEntries);
+            sWrites = port_SaveWrites();
+            sSlot = gGameSession.GetPlySlotIdx();
+        }
+        memcpy(pEntries, sEntries, sizeof(sEntries[0]) * sCount);
+        return sCount;
+    }
+#endif
     return PortSaves::List(gGameSession.GetPlySlotIdx(), IsListingLevel, pEntries);
 }
 

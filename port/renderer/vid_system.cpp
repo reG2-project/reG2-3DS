@@ -355,7 +355,10 @@ void VidSystem::Flip(bool scanSurface)
             ToggleFaithful();
         }
     }
+#if !defined(__3DS__)
+    // Edits to gta2gl.ini while the game runs; a stat costs a frame's worth on the 3DS's SD card.
     mOptions.Poll(Now());
+#endif
     ApplyOptions();
     if (mStatsInterval)
     {

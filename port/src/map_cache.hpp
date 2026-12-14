@@ -17,9 +17,9 @@ void SetWalls(bool on);
 void BeginLayer(s32 z, s32 minX, s32 minY, s32 maxX, s32 maxY);
 // RenderFlatBlock's lid at gXCoord, gYCoord, gZCoord: true when the cache draws it at the end of the layer.
 bool TakeLid(u16 lid);
-// RenderBlockAt(x, y) on the layer would draw nothing but a lid and walls the cache draws: the walk can leave the cell
-// out.
-bool SkipCell(s32 x, s32 y);
+// The cells of minX..maxX by minY..maxY the walk keeps on the layer: bit x - minX of row y - minY (words u32 a row) is
+// clear where RenderBlockAt(x, y) would draw nothing but a lid and walls the cache draws.
+void KeepRows(s32 minX, s32 minY, s32 maxX, s32 maxY, u32* pKeep, s32 words);
 // After the layer's blocks: its cached walls, then its lids, under the next layer's sprites.
 void EndLayer(s32 z);
 // The block column at (x, y) changed.
@@ -46,9 +46,12 @@ inline bool TakeLid(u16)
 {
     return false;
 }
-inline bool SkipCell(s32, s32)
+inline void KeepRows(s32, s32 minY, s32, s32 maxY, u32* pKeep, s32 words)
 {
-    return false;
+    for (s32 i = 0; i < (maxY - minY + 1) * words; i++)
+    {
+        pKeep[i] = 0xFFFFFFFFu;
+    }
 }
 inline void EndLayer(s32)
 {

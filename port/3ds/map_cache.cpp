@@ -96,6 +96,7 @@ struct Chunk
     std::vector<TexUse> textures;
     std::vector<TileUse> tiles;
     std::vector<u16> lids; // [layer][y][x], 0 where the cache has no lid
+    u16 lidRows[kLayers][kChunkSize]; // a bit per cell (x) of each row with a lid in lids
     // A bit per cell (x) of each row: RenderBlockAt would draw more than a lid the cache has, or more than the
     // lid and walls it has (walkWalls, while it draws the walls).
     u16 walk[kLayers][kChunkSize];
@@ -264,26 +265,14 @@ void TileUvs(u32 flags, f32 lo, f32 hi, f32 out[4][2])
     memcpy(out, cur, sizeof(cur));
 }
 
-// A draw call per layer, pass, page, blending and premultiplication (the key); in a group, the quads in the cells'
-// order.
-struct QuadOrder
-{
-    const void* bind;
-    u16 layerKey; // layer << 8 | pass << 4 | key
-    u16 index;    // in sFaces
-};
+// A draw call per layer, pass, page, blending and premultiplication; in a group, the quads in the cells' order. From the
+// top bits: layer << 4 | pass, the page (a 32-bit address), blending and premultiplication, the index in sFaces.
+typedef uint64_t QuadOrder;
+static_assert(sizeof(void*) == 4, "the page's address in 32 bits");
 
-bool OrderBefore(const QuadOrder& a, const QuadOrder& b)
+QuadOrder MakeOrder(const void* bind, u32 layerPass, u32 key, u32 index)
 {
-    if ((a.layerKey >> 4) != (b.layerKey >> 4))
-    {
-        return a.layerKey < b.layerKey;
-    }
-    if (a.bind != b.bind)
-    {
-        return a.bind < b.bind;
-    }
-    return a.layerKey != b.layerKey ? a.layerKey < b.layerKey : a.index < b.index;
+    return (uint64_t)layerPass << 52 | (uint64_t)(uintptr_t)bind << 20 | (uint64_t)key << 16 | index;
 }
 
 enum Side
@@ -454,6 +443,8 @@ void Scan(Chunk& c, s32 x0, s32 y0)
 {
     // Map_0x370::GetBlock, a column at a time.
     const gmp_compressed_map_32* pMap = gMap_0x370->mpDmap;
+    memset(sGrid, 0, sizeof(sGrid));
+    memset(sSides, 0, sizeof(sSides));
     for (s32 ly = -1; ly <= kChunkSize; ly++)
     {
         u16 rows[kLayers] = {};
@@ -464,15 +455,10 @@ void Scan(Chunk& c, s32 x0, s32 y0)
             const gmp_col_info* pCol = x >= 0 && x <= 255 && y >= 0 && y <= 255
                                            ? reinterpret_cast<const gmp_col_info*>(&pMap->mpColumn[pMap->mBase[y][x]])
                                            : 0;
-            for (s32 z = 0; z < kLayers; z++)
+            const s32 zEnd = !pCol ? 0 : pCol->mHeight < kLayers ? pCol->mHeight : kLayers;
+            for (s32 z = pCol ? pCol->mOffset : 0; z < zEnd; z++)
             {
                 u8& cell = sGrid[z][ly + 1][lx + 1];
-                cell = 0;
-                sSides[z][ly + 1][lx + 1] = 0;
-                if (!pCol || z >= pCol->mHeight || z < pCol->mOffset)
-                {
-                    continue;
-                }
                 const gmp_block_info* pBlock = &pMap->mBlock[pCol->mBlockd[z - pCol->mOffset]];
                 sSides[z][ly + 1][lx + 1] = (u8)((pBlock->mLeft ? 1 : 0) | (pBlock->mRight ? 2 : 0) | (pBlock->mTop ? 4 : 0) |
                                                  (pBlock->mBottom ? 8 : 0));
@@ -616,8 +602,7 @@ void Build(Chunk& c, s32 cx, s32 cy)
             continue;
         }
         const u32 key = ((f.word & block_face::flat) ? 1u : 0u) | (sResolved[n].place.premultiplied ? 2u : 0u);
-        const QuadOrder o = {sResolved[n].place.bind, (u16)((f.z << 8) | ((lid ? kLidPass : 0) << 4) | key), (u16)n};
-        sOrder.push_back(o);
+        sOrder.push_back(MakeOrder(sResolved[n].place.bind, (u32)f.z << 4 | (lid ? kLidPass : 0), key, (u32)n));
         if (lid)
         {
             c.lids[(f.z * kChunkSize + f.ly) * kChunkSize + f.lx] = f.word;
@@ -626,7 +611,7 @@ void Build(Chunk& c, s32 cx, s32 cy)
         c.wallLayers |= (u8)(lid ? 0 : 1u << f.z);
     }
     PORT_PROF_SECTION(kDrawMapCacheBuildSort);
-    std::sort(sOrder.begin(), sOrder.end(), OrderBefore);
+    std::sort(sOrder.begin(), sOrder.end());
     PORT_PROF_SECTION(kDrawMapCacheBuildMesh);
     if (!sOrder.empty())
     {
@@ -650,9 +635,9 @@ void Build(Chunk& c, s32 cx, s32 cy)
             static const s32 kTri[6] = {0, 1, 2, 0, 2, 3};
             for (size_t i = 0; i < sOrder.size(); i++)
             {
-                const QuadOrder& o = sOrder[i];
-                const Face& f = sFaces[o.index];
-                const MapCacheMesh::TexturePlace& place = sResolved[o.index].place;
+                const u32 index = (u32)(sOrder[i] & 0xFFFF);
+                const Face& f = sFaces[index];
+                const MapCacheMesh::TexturePlace& place = sResolved[index].place;
                 const bool lid = f.side == kLid;
                 const f32(*uv)[2] = sUvs[f.side][f.word >> 13][f.far ? 1 : 0];
                 const u8 shade = lid ? gpMapRenderer->GetColour((f.word >> 10) & 3) : shades[f.side];
@@ -672,9 +657,9 @@ void Build(Chunk& c, s32 cx, s32 cy)
                 {
                     c.pVerts[i * 6 + k] = corners[kTri[k]];
                 }
-                if (i == 0 || o.layerKey != sOrder[i - 1].layerKey || o.bind != sOrder[i - 1].bind)
+                if (i == 0 || sOrder[i] >> 16 != sOrder[i - 1] >> 16)
                 {
-                    Group g = {f.z, lid ? kLidPass : 0, (s32)(i * 6), 0, sResolved[o.index].pTex, (f.word & block_face::flat) != 0, {}};
+                    Group g = {f.z, lid ? kLidPass : 0, (s32)(i * 6), 0, sResolved[index].pTex, (f.word & block_face::flat) != 0, {}};
                     c.groups.push_back(g);
                 }
                 // Per row first, summed into the vertices before each row below.
@@ -696,6 +681,15 @@ void Build(Chunk& c, s32 cx, s32 cy)
         }
     }
     sOrder.clear();
+    for (s32 i = 0; i < kLayers * kChunkSize; i++)
+    {
+        u16 row = 0;
+        for (s32 lx = 0; lx < kChunkSize; lx++)
+        {
+            row |= (u16)(c.lids[i * kChunkSize + lx] ? 1u << lx : 0);
+        }
+        c.lidRows[i / kChunkSize][i % kChunkSize] = row;
+    }
     PORT_PROF_END();
     c.built = true;
     c.dirty = false;
@@ -1095,29 +1089,76 @@ bool TakeLid(u16 lid)
     return false;
 }
 
-bool SkipCell(s32 x, s32 y)
+// The row's cells of the chunk the walk leaves out (RenderBlockAt would draw nothing there but a lid and walls the cache
+// draws), a bit per cell (x).
+u16 SkipBits(const Chunk& c, s32 ly)
 {
-    if (!sFrameOn)
+    if (!c.built || c.dirty || c.checkedFrame != sFrame)
     {
-        return false;
+        return 0;
     }
-    sCells++;
-    if (x < 0 || x > 255 || y < 0 || y > 255)
-    {
-        return false;
-    }
-    const Chunk& c = sChunks[y >> kChunkShift][x >> kChunkShift];
-    const s32 lx = x & (kChunkSize - 1), ly = y & (kChunkSize - 1);
     const bool walls = c.drawnFrame == sFrame && (c.walls >> sLayer) & 1;
-    if (!c.built || c.dirty || c.checkedFrame != sFrame || ((walls ? c.walkWalls : c.walk)[sLayer][ly] >> lx) & 1)
-    {
-        return false;
-    }
+    const u16 walk = (walls ? c.walkWalls : c.walk)[sLayer][ly];
     // A cached lid is drawn by EndLayer only in the chunks it draws this frame.
-    const bool skip = !c.lids[(sLayer * kChunkSize + ly) * kChunkSize + lx] || ((c.drawn >> sLayer) & 1 && !((c.farRows >> ly) & 1));
-    sSkipped += skip ? 1 : 0;
-    PORT_PROF_COUNT(kMcSkipped, skip ? 1 : 0);
-    return skip;
+    const bool lidsDrawn = (c.drawn >> sLayer) & 1 && !((c.farRows >> ly) & 1);
+    return (u16)(~walk & (lidsDrawn ? 0xFFFFu : ~c.lidRows[sLayer][ly]));
+}
+
+u32 Bits(u32 v)
+{
+    u32 n = 0;
+    for (; v; v &= v - 1)
+    {
+        n++;
+    }
+    return n;
+}
+
+void KeepRows(s32 minX, s32 minY, s32 maxX, s32 maxY, u32* pKeep, s32 words)
+{
+    for (s32 y = minY; y <= maxY; y++)
+    {
+        u32* pRow = pKeep + (y - minY) * words;
+        for (s32 w = 0; w < words; w++)
+        {
+            pRow[w] = 0xFFFFFFFFu;
+        }
+        // Off the map, RenderBlockAt clamps: the cells stay.
+        if (!sFrameOn || y < 0 || y > 255)
+        {
+            continue;
+        }
+        const s32 x0 = minX < 0 ? 0 : minX, x1 = maxX > 255 ? 255 : maxX;
+        sCells += (u32)(maxX - minX + 1);
+        for (s32 cx = x0 >> kChunkShift; cx <= x1 >> kChunkShift; cx++)
+        {
+            const s32 base = cx << kChunkShift;
+            const s32 lo = x0 > base ? x0 - base : 0, hi = x1 < base + kChunkSize - 1 ? x1 - base : kChunkSize - 1;
+            u32 skip = SkipBits(sChunks[y >> kChunkShift][cx], y & (kChunkSize - 1));
+            skip &= (0xFFFFu >> (kChunkSize - 1 - hi)) & (0xFFFFu << lo);
+            if (!skip)
+            {
+                continue;
+            }
+            const u32 skipped = Bits(skip);
+            sSkipped += skipped;
+            PORT_PROF_COUNT(kMcSkipped, skipped);
+            // Cell base + lx is bit base - minX + lx of the row (lo..hi keep it inside minX..maxX).
+            const s32 at = base - minX;
+            if (at < 0)
+            {
+                skip >>= -at;
+                pRow[0] &= ~skip;
+                continue;
+            }
+            pRow[at >> 5] &= ~(skip << (at & 31));
+            // The bits that spill into the next word, which is in the row whenever there are any (lo..hi).
+            if ((at & 31) > 32 - kChunkSize && skip >> (32 - (at & 31)))
+            {
+                pRow[(at >> 5) + 1] &= ~(skip >> (32 - (at & 31)));
+            }
+        }
+    }
 }
 
 void EndLayer(s32 z)

@@ -6,6 +6,8 @@ bool port_SetHudGroup(s32 group);
 bool port_HudScreenDue();
 bool port_KeepHudGroup(u32 key);
 s32 port_HudScreenWidth();
+bool port_HudScreenPlace(s32 group, f32* pRect);
+bool port_HudScreenPointer(f32* pX, f32* pY);
 #endif
 
 namespace PortHudScreen
@@ -77,6 +79,28 @@ s32 BriefLineWidth(s32 width)
     return screen > 0 && screen < width ? screen : width;
 #else
     return width;
+#endif
+}
+
+bool Place(Group group, f32* pRect)
+{
+#if defined(GTA2_PORT_SDL)
+    return port_HudScreenPlace(group, pRect);
+#else
+    (void)group;
+    (void)pRect;
+    return false;
+#endif
+}
+
+bool Pointer(f32* pX, f32* pY)
+{
+#if defined(GTA2_PORT_SDL)
+    return port_HudScreenPointer(pX, pY);
+#else
+    (void)pX;
+    (void)pY;
+    return false;
 #endif
 }
 } // namespace PortHudScreen

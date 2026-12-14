@@ -819,6 +819,14 @@ bool Hud_Arrow::UpdateTargets()
     return false;
 }
 
+#if defined(GTA2_PORT)
+// The zoom the port adds to the original's: CAMERA ZOOM, and CAR ZOOM in a car
+static Fix16 PortArrowZoom()
+{
+    return PortCameraZoom(gGame_0x40->mLocalPlayer->mPlayerPed->get_car() ? PortCarCameraZoom(kFpOne_7064C4) : kFpOne_7064C4);
+}
+#endif
+
 // https://decomp.me/scratch/CoKn3
 MATCH_FUNC(0x5d0850)
 void Hud_Arrow::UpdateScreenPos()
@@ -854,6 +862,10 @@ void Hud_Arrow::UpdateScreenPos()
         {
             intended_radius += kArrowRadiusOffset; // increment a little when in a car
         }
+#if defined(GTA2_PORT)
+        // Port: the ring around the player keeps its size on screen at every zoom: the radius below is scaled back.
+        intended_radius = intended_radius / PortArrowZoom();
+#endif
     }
 
     if (mRadiusPos > intended_radius)
@@ -905,6 +917,11 @@ void Hud_Arrow::UpdateScreenPos()
     // multiply by 64
     Fix16& radius = mRadiusPos;
     Fix16 projected_radius = ((radius * 64) / (pCamera->mScreenScale.x * factor)) * pCamera->mUiScale;
+#if defined(GTA2_PORT)
+    // Port: CAMERA ZOOM and CAR ZOOM scale mScreenScale but not these 64 pixels a block: taken back out, the arrow
+    // stops before a visible target at every zoom.
+    projected_radius = projected_radius * PortArrowZoom();
+#endif
 
     Fix16 zpos_2;
     if (distance != kFpZero_7064C0 && !mTargets.mCurrTarget->mbIsTargetVisible)
@@ -3521,16 +3538,15 @@ void Hud::DrawGui()
         HUD_GROUP(kStats);
         HUD_DRAW(mPlayerStats.DrawPlayerStats());
 #if defined(GTA2_PORT)
-        // Port: the MINIMAP and the waypoint's arrow, the CLOCK, SHOW FPS, SAVING, the RETRY hint and the TWIN STICK
+        // Port: the CLOCK, the MINIMAP and the waypoint's arrow, SHOW FPS, SAVING, the RETRY hint and the TWIN STICK
         // reticle with the HUD.
-#if !defined(__3DS__)
-        // The 3DS has its minimap on the bottom screen and its own SHOW FPS overlay (port/3ds).
-        PortMinimap::Draw();
-        PortMinimap::DrawWaypointArrow();
-#endif
         HUD_DRAW(PortDayNight::DrawClock());
+        HUD_GROUP(kMinimap);
+        HUD_DRAW(PortMinimap::Draw());
         HUD_GROUP(kWorld);
+        PortMinimap::DrawWaypointArrow();
 #if !defined(__3DS__)
+        // The 3DS has its own SHOW FPS overlay (port/3ds).
         PortFrameLoop::DrawFps();
 #endif
         PortAutosave::Draw();
@@ -3555,8 +3571,8 @@ void Hud::DrawGui()
         HUD_DRAW(mPagers.DrawPagers());
         HUD_GROUP(kWorld);
         mTexts.Service();
-#if defined(GTA2_PORT) && !defined(__3DS__)
-        // Port: with MINIMAP ONLY, phones and targets on the minimap alone, while it shows (not the 3DS's minimap).
+#if defined(GTA2_PORT)
+        // Port: with MINIMAP ONLY, phones and targets on the minimap alone, while it shows.
         if (!PortMinimap::HidesArrows())
 #endif
         mArrows.DrawArrows();
@@ -3592,13 +3608,9 @@ void Hud::UpdateHUD()
     mPagers.UpdatePagers();
     mTexts.RemoveExpired();
     mArrows.UpdateArrows();
-#if defined(GTA2_PORT) && !defined(__3DS__)
-    // Port: the MINIMAP's and the MAP's places explored, pins and waypoint arrow, moved as the game's arrows are
-    // (the 3DS's bottom-screen minimap keeps its own).
+#if defined(GTA2_PORT)
+    // Port: the MINIMAP's and the MAP's places explored, pins and waypoint arrow, moved as the game's arrows are.
     PortMinimap::Update();
-#elif defined(GTA2_PORT)
-    // Port: the places explored, for the 3DS's bottom-screen minimap and the saves.
-    PortMinimap::MarkExplored();
 #endif
     mGangRespectBars.UpdateGangRespectBars();
     mMessage.DecrementTimeToShow();

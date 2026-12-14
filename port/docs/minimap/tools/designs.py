@@ -445,7 +445,7 @@ BUILDERS = [respect_ring, pager_handset, steel_plate, compass_dial]
 BUILDERS2 = [tube_frame, police_scanner, dash_gauge, gps_handheld]
 
 
-# Frames for the 3DS bottom screen's 9-slice (port/3ds/minimap.cpp, README's device frames) at its 110x110 slot, in
+# Frames for a 9-slice on the 3DS bottom screen (README's device frames) at its 110x110 slot, in
 # the respect meters' dark warm brown. Edge details repeat every 4 px; make_frames.py rebuilds edges from a strip.
 GUNMETAL = hexrgb('#6a6052'); BLACK_METAL = hexrgb('#22180f')
 

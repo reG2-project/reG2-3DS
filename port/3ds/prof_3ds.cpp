@@ -32,7 +32,7 @@ const char* const kPartNames[] = {
     "draw.map.cache.build", "draw.map.cache.build.blocks", "draw.map.cache.build.quads", "draw.map.cache.build.sort",
     "draw.map.cache.build.mesh", "draw.map.cache.light", "draw.map.cache.draw", "draw.map.cache.draw.flush",
     "draw.map.cache.draw.switch", "draw.map.cache.draw.calls", "draw.map.cache.draw.back", "draw.scores",
-    "draw.hud", "draw.end", "prim", "prim.uv", "prim.turn", "prim.clip", "prim.resolve",
+    "draw.hud", "draw.hud.minimap", "draw.hud.minimap.map", "draw.hud.minimap.threats", "draw.hud.minimap.markers", "draw.hud.minimap.turfs", "draw.hud.minimap.over", "draw.hud.minimap.frame", "draw.hud.mappage", "draw.hud.mappage.city", "draw.hud.mappage.city.input", "draw.hud.mappage.city.map", "draw.hud.mappage.city.unexplored", "draw.hud.mappage.markers", "draw.end", "prim", "prim.uv", "prim.turn", "prim.clip", "prim.resolve",
     "prim.setup", "prim.light", "prim.verts", "prim.c3d", "flush", "present", "present.bottom", "present.overlay",
     "present.frameend", "tex.convert", "tex.upload", "wait.vsync", "wait.bottom", "wait.gpu", "gpu", "c3d.cpu", 0};
 const char* const kCountNames[] = {

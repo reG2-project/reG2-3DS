@@ -15,6 +15,10 @@ enum Group
     kGangs,
     kBrief,
     kPagers,
+    // The port's own: the minimap, and the pause menu's MAP page while the menu is open. Drawn in the HUD screen's
+    // pixels, where it gives them a place.
+    kMinimap,
+    kMap,
     kGroupCount
 };
 
@@ -29,4 +33,8 @@ bool Drawn();
 bool Keep(const wchar_t* pText, u32 state);
 // The brief's line width in layout pixels: the original's, or less to fit the HUD screen.
 s32 BriefLineWidth(s32 width);
+// Where the HUD screen shows the group, in its pixels (left, top, right, bottom); false where it shows none.
+bool Place(Group group, f32* pRect);
+// The HUD screen's pointer (a stylus) in its pixels while it is down.
+bool Pointer(f32* pX, f32* pY);
 } // namespace PortHudScreen

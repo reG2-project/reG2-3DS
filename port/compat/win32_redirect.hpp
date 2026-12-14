@@ -10,6 +10,7 @@
 #define DefWindowProcA port_DefWindowProcA
 #define CallWindowProcA port_CallWindowProcA
 #define PeekMessageA port_PeekMessageA
+#define WaitMessage port_WaitMessage
 #define TranslateMessage port_TranslateMessage
 #define DispatchMessageA port_DispatchMessageA
 #define PostMessageA port_PostMessageA

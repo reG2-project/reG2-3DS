@@ -294,6 +294,15 @@ BOOL WINAPI PeekMessageA(MSG* pMsg, HWND, UINT, UINT, UINT flags)
     return TRUE;
 }
 
+BOOL WINAPI WaitMessage()
+{
+    if (Queue().empty())
+    {
+        SDL_WaitEvent(NULL);
+    }
+    return TRUE;
+}
+
 BOOL WINAPI TranslateMessage(const MSG*)
 {
     return TRUE;

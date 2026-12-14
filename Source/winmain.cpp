@@ -72,10 +72,7 @@
 #include "../port/src/frame_loop.hpp"
 #include "../port/src/sound_job.hpp"
 #include "../port/src/prof.hpp"
-#if !defined(__3DS__)
-// The 3DS draws its minimap on the bottom screen (port/3ds/minimap*).
 #include "../port/src/minimap.hpp"
-#endif
 #include "../port/src/net_hooks.hpp" // the network game's hooks (port/docs/netcode.md)
 #include "../port/src/options_menu.hpp"
 #include "../port/src/retry.hpp"
@@ -156,6 +153,8 @@ void LoadBeginSceneCBPtr()
     }
 }
 
+#if !defined(GTA2_PORT)
+// Never run: makes the VC6 linker keep these functions for the byte-for-byte check.
 void force_link()
 {
     ObjectDefinitions phi_8ca8;
@@ -339,6 +338,7 @@ void force_link()
     Particle_4C particle;
     particle.PoolAllocate();
 }
+#endif
 
 DEFINE_GLOBAL(HINSTANCE, gHInstance, 0x708220);
 DEFINE_STATIC_GLOBAL(HANDLE, sMutex, 0x707078);
@@ -1023,10 +1023,7 @@ EXPORT void __stdcall InitializeGame()
 #if defined(GTA2_PORT)
     // Port: the frame loop's backlog and interpolation start over with the game; the MINIMAP's map is built for the level.
     PortFrameLoop::Reset();
-#if !defined(__3DS__)
-    // The 3DS's bottom-screen minimap builds its own.
     PortMinimap::Reset();
-#endif
 #endif
 }
 
@@ -2712,6 +2709,14 @@ s32 __stdcall GameWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lp
                         }
                     }
                 }
+#if defined(GTA2_PORT) && !defined(__EMSCRIPTEN__)
+                // Port: minimised, quitting or waiting for a video mode reset, nothing happens before the next message;
+                // the original polls for it without a pause, a whole core's work.
+                else
+                {
+                    WaitMessage();
+                }
+#endif
             }
         }
 
